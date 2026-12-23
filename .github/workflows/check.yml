@@ -1,4 +1,4 @@
-# Checks a pull request: format, lints and complexity, the tests, the whole Windows package, and that package on a real Windows.
+# Checks a pull request: the version, format, lints and complexity, the tests, the whole Windows package, and that package on a real Windows.
 # The package can be downloaded from the run and tried. release.yml uses the same checks.
 name: Check
 
@@ -6,11 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      version:
-        description: The version to build; empty for the one in Cargo.toml
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -23,6 +18,27 @@ env:
   RUST: '1.97'
 
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # with the tags
+          persist-credentials: false
+      - name: Test the script
+        run: python3 scripts/test_version.py
+      - name: The version, and whether main will release it
+        run: |
+          said=$(python3 scripts/version.py)
+          version=$(sed -n 's/^version=//p' <<< "$said")
+          if [[ $said == *new=true* ]]; then
+            echo "::notice title=Kovan $version::New: it is released once this is on main."
+          else
+            echo "::notice title=Kovan $version::Released already: this makes no new release."
+          fi
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -112,11 +128,6 @@ jobs:
           rustup default "$RUST"
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 zip
-      - name: Write the version
-        if: inputs.version != ''
-        env:
-          VERSION: ${{ inputs.version }}
-        run: python3 scripts/version.py "$VERSION"
       - name: Build
         run: bash scripts/package.sh
         env:

@@ -1,8 +1,6 @@
-# Keeps a draft release ready: each push to main builds and checks the package and puts it in the draft,
-# with what changed since the last release. Press Publish on the draft to release it.
-#
-# The version is the one in Cargo.toml; once that is released, the next patch version. For another one,
-# change it in Cargo.toml, or run this workflow by hand and write it there. "Publish" there releases at once.
+# Releases a new version by itself: when the version in Cargo.toml has no release yet, a push to main builds
+# and checks the package and publishes it, with what changed since the last release. Any other push ends
+# after the first job. A new version is written with: python3 scripts/version.py X.Y.Z
 name: Release
 
 on:
@@ -12,15 +10,6 @@ on:
       - '**.md'
       - 'docs/**'
   workflow_dispatch:
-    inputs:
-      version:
-        description: Version, such as 1.0.0 (empty for the next one)
-        type: string
-        default: ''
-      publish:
-        description: Publish it at once instead of leaving a draft
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -31,38 +20,33 @@ concurrency:
 
 jobs:
   version:
-    name: Next version
+    name: Is the version new?
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.next.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 0  # with the tags
           persist-credentials: false
-      - id: next
-        env:
-          WANTED: ${{ inputs.version }}
-        run: |
-          version=$(python3 scripts/version.py ${WANTED:+"$WANTED"})
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "### Kovan $version" >> "$GITHUB_STEP_SUMMARY"
+      - id: version
+        run: python3 scripts/version.py >> "$GITHUB_OUTPUT"
 
   check:
     needs: version
+    if: needs.version.outputs.new == 'true'
     uses: ./.github/workflows/check.yml
-    with:
-      version: ${{ needs.version.outputs.version }}
 
-  draft:
-    name: Draft release
+  publish:
+    name: Publish
     needs: [version, check]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write  # create and edit the release
+      contents: write  # create the release and its tag
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,5 +60,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
-          THEN: ${{ inputs.publish && 'publish' || '' }}
-        run: bash scripts/draft.sh "$VERSION" "$GITHUB_SHA" "$THEN"
+        run: |
+          bash scripts/notes.sh "$VERSION" "$GH_REPO" > notes.md
+          gh release create "v$VERSION" "dist/Kovan-$VERSION.zip" --title "Kovan $VERSION" --target "$GITHUB_SHA" --notes-file notes.md --latest

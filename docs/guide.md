@@ -279,13 +279,13 @@ itself). Put the three programs and sherpa-onnx's two `.dll` files in one folder
 
 GitHub does the packaging (`.github/workflows`):
 
-- **Check** runs on every pull request: format (`cargo fmt`), lints (`cargo clippy`), complexity
+- **Check** runs on every pull request: the version, format (`cargo fmt`), lints (`cargo clippy`), complexity
   ([lizard](https://github.com/terryyin/lizard)), the tests, the whole Windows package, and that package on a real
   Windows. The package can be downloaded from the run and tried. `bash scripts/package.sh` makes the same one on Linux.
-- **Release** runs on every push to `main` and keeps a draft release ready, with the package and what changed. Press
-  **Publish** on the draft to release it. What you write above the marked line in the draft is kept.
-- The version is the one in `Cargo.toml`; once that is released, the next patch version. For another one, change
-  it there, or run the workflow by hand and write it (Actions > Release > Run workflow).
+- **Release** runs on every push to `main`. If the version in `Cargo.toml` has no release yet, it checks and builds the
+  package and publishes it, with what changed since the last release. If it has one, nothing is released.
+- So a new release is a new version, merged: `python scripts/version.py 0.2.0` writes it everywhere it stands. The
+  **Version** check in the pull request says whether merging will release it.
 
 Pictures in the README come from Kovan with a scripted test model.
 
