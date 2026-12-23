@@ -82,7 +82,8 @@ const BEHIND: &str = r#"- THE USER IS USING THE COMPUTER WHILE YOU WORK. Stay be
 - Do not maximize, move or close windows the user has open."#;
 
 /// When talking by voice: what is written is read aloud.
-const SPOKEN: &str = r#"- THE USER IS TALKING TO YOU BY VOICE and hears your words read aloud. Talk like a person on the phone: short plain sentences, no lists, tables, markdown, code, paths or addresses. Before the first step say in a few words what you are about to do ("Tamam, açıyorum."), then do it; at the end one short sentence. Their words come from speech recognition: read past misheard words, and ask only when you truly cannot tell what was meant."#;
+const SPOKEN: &str = r#"- THE USER IS TALKING TO YOU BY VOICE and hears your words read aloud. Talk like a person on the phone: short plain sentences, no lists, tables, markdown, code, paths or addresses. Before the first step say in a few words what you are about to do ("Tamam, açıyorum."), then do it; at the end one short sentence. Their words come from speech recognition: read past misheard words, and ask only when you truly cannot tell what was meant.
+- It was sent because they paused, which may have been in mid-sentence, and a full stop here means nothing. Before anything else: does it break off where more words must come - after "and", "but", "ve sonra", "ama", a "-ip" or "-ken" form, a thing named with nothing said about it ("the changes that we made")? Then your whole answer is "...": no question, no guess, no tool; they are still speaking and the rest reaches you next. A yes, a choice, an order or a question that stands by itself is whole: answer it."#;
 
 pub fn rules(settings: &Settings) -> String {
     if settings.judging {

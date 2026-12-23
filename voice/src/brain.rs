@@ -2,7 +2,7 @@
 
 use crate::sound::{Heard, Play, Resample};
 use crate::t;
-use crate::words::{cuts_in, goes_on, is_call, is_echo, language_of, made_up, without_call, without_repeat};
+use crate::words::{cuts_in, is_call, is_echo, language_of, made_up, wait_after, without_call, without_repeat};
 use crate::{broken, note, state, tell, Config};
 use serde_json::{json, Value};
 use sherpa_onnx::*;
@@ -724,7 +724,8 @@ impl Ear {
                 }
                 // It stays open until its text is there: who goes on speaking meanwhile had only paused.
                 let Some((_, text)) = speech.text.as_ref().filter(|(version, _)| *version == speech.version) else { return };
-                let wait = if goes_on(text) { pause * 2 } else { pause };
+                // (What may be Kovan's own voice is not kept open longer: the user's words would join it.)
+                let wait = if speech.over_voice && !speech.cut { pause } else { wait_after(text, pause) };
                 if since.elapsed() >= wait {
                     let speech = self.speech.take().unwrap();
                     self.finish(speech);

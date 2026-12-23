@@ -1,5 +1,7 @@
 //! Small decisions about the text that was heard.
 
+use std::time::Duration;
+
 pub fn plain(text: &str) -> Vec<String> {
     let lower: String = text
         .chars()
@@ -31,12 +33,28 @@ pub fn cuts_in(heard: &str, any: bool) -> bool {
     stops || (any && (words.len() >= 2 || ["tamam", "hayır", "evet", "no", "yes", "okay"].contains(&first.as_str())))
 }
 
-/// Does it break off in the middle, so that more is to come: "Chrome'u aç ve", "Şey...".
-pub fn goes_on(text: &str) -> bool {
+/// How much silence after this ends the sentence: none after "stop", more if it breaks off in the middle.
+pub fn wait_after(text: &str, pause: Duration) -> Duration {
+    let words = plain(text);
+    if !words.is_empty() && words.iter().all(|w| ["dur", "durdur", "sus", "iptal", "stop", "cancel"].contains(&w.as_str())) {
+        Duration::ZERO
+    } else if goes_on(text) {
+        pause.max(Duration::from_secs(4))
+    } else {
+        pause
+    }
+}
+
+/// Does it break off in the middle, so that more is to come: "Chrome'u aç ve", "Şey...", "internete girip".
+/// Whisper ends a whole sentence with a full stop nearly always, and half of one often not.
+fn goes_on(text: &str) -> bool {
     let text = text.trim_end();
     let words = plain(text);
     let last = words.last().map_or("", String::as_str);
-    text.ends_with([',', '…'])
+    if words.is_empty() || words.len() == 1 && ["evet", "hayır", "tamam", "yes", "no", "okay"].contains(&last) {
+        return false;
+    }
+    !text.trim_end_matches(['"', '”', '’', ')']).ends_with(['.', '!', '?'])
         || text.ends_with("...")
         || [
             "ve", "veya", "ama", "fakat", "ancak", "çünkü", "yani", "şey", "hani", "mesela", "ile", "için", "eee", "ııı", "and", "or",
@@ -162,12 +180,17 @@ mod tests {
 
     #[test]
     fn what_breaks_off_is_waited_for() {
-        for text in ["Chrome'u aç ve", "Şey...", "Önce indirilenleri aç,", "Bunu yap çünkü.", "Open the folder and", "Bir de…"] {
-            assert!(goes_on(text), "{text}");
+        let wait = |text: &str| wait_after(text, Duration::from_millis(1500)).as_millis();
+        for text in
+            ["Şimdi senden internete girip", "Chrome'u aç ve", "Şey...", "Önce indirilenleri aç,", "Bunu yap çünkü.", "Open the", "Bir de…"]
+        {
+            assert_eq!(wait(text), 4000, "{text}");
         }
-        for text in ["Chrome'u aç.", "Müziği aç", "Dur!", "Open the folder.", "Evet", ""] {
-            assert!(!goes_on(text), "{text}");
+        for text in ["Chrome'u aç.", "Kaç test var?", "“Müziği aç.”", "Open the folder.", "Evet", ""] {
+            assert_eq!(wait(text), 1500, "{text}");
         }
+        assert_eq!((wait("Dur"), wait("Dur, dur!"), wait("Stop.")), (0, 0, 0));
+        assert_eq!(wait_after("Şey...", Duration::from_secs(5)).as_secs(), 5);
     }
 
     #[test]

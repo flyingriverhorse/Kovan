@@ -263,6 +263,8 @@ struct App {
     said: Option<(String, Instant)>,
     /// The user began to speak again right after that: they had only paused.
     goes_on: bool,
+    /// The model answered "...": what was said broke off, and the rest is awaited.
+    held: bool,
     loaded: bool,
     ears: (Sender<Heard>, Receiver<Heard>),
     reader: Reader,
@@ -475,6 +477,7 @@ impl App {
             busy_ear: false,
             said: None,
             goes_on: false,
+            held: false,
             loaded: false,
             ears: channel(),
             reader: Reader::default(),
@@ -668,7 +671,7 @@ impl App {
         self.items.clear();
         self.talk.clear();
         self.chat.clear();
-        self.queued = None;
+        (self.queued, self.said, self.held) = (None, None, false);
         self.model.clear();
         self.preparing = false;
         self.rules.always.lock().unwrap().clear();
@@ -1104,6 +1107,7 @@ impl App {
 
     /// `shown` appears in the chat, `sent` goes to the model.
     fn start(&mut self, shown: String, sent: String, ctx: &egui::Context) {
+        self.held = false;
         self.items.push(Item::You(shown));
         self.talk.push(Turn { user: true, text: sent });
         self.save_chat();
@@ -1387,7 +1391,7 @@ impl App {
         }
         self.finish(error);
         if let Some(next) = self.queued.take() {
-            self.input = next;
+            self.input = if self.held { self.whole(next) } else { next };
             self.begin(ctx);
         }
     }
@@ -1479,7 +1483,8 @@ impl App {
             }
         }
         self.rules.trusted.lock().unwrap().clear();
-        if desktop::is_hidden() {
+        self.held = error.is_none() && self.settings.speaking && steps.is_empty() && ["...", "…"].contains(&answer.trim());
+        if desktop::is_hidden() && !self.held {
             let text = match &error {
                 None => history::title_of(&answer.replace(['*', '`', '#'], "")),
                 Some(why) if why.is_empty() => t("Durduruldu.", "Stopped.").into(),
@@ -1500,6 +1505,9 @@ impl App {
                 told += "\n[it ended with an error]";
                 self.items.push(Item::Note { text: why, bad: true });
             }
+        }
+        if let (true, Some(last)) = (self.held, self.items.last_mut()) {
+            *last = Item::Note { text: t("Devamını bekliyorum…", "Waiting for the rest…").into(), bad: false };
         }
         self.talk.push(Turn { user: false, text: told.trim().to_string() });
         self.save_chat();
@@ -1715,7 +1723,10 @@ impl App {
                 Heard::Busy(busy) => {
                     self.busy_ear = busy;
                     if busy {
-                        self.goes_on = self.said.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+                        // (Also later, as long as the job has done and said nothing yet.)
+                        self.goes_on = self.said.as_ref().is_some_and(|(said, at)| {
+                            at.elapsed() < Duration::from_secs(3) || matches!(self.items.last(), Some(Item::You(shown)) if shown == said)
+                        });
                     }
                     self.last_word = Instant::now();
                 }
@@ -1818,11 +1829,21 @@ impl App {
                 self.read_out(&[t("Tamam, bunu bitirince ona geçerim.", "Okay, I will do that when this is done.").into()]);
             }
             Order::Task(text) => {
-                self.said = Some((text.clone(), Instant::now()));
-                self.input = text;
+                self.input = self.whole(text);
                 self.begin(ctx);
             }
         }
+    }
+
+    /// What was said, with its first half before it if the model found that to break off.
+    fn whole(&mut self, text: String) -> String {
+        let text = match self.said.take() {
+            // (After `join` the first half is already in it.)
+            Some((said, _)) if self.held && !text.starts_with(&said) => format!("{said} {text}"),
+            _ => text,
+        };
+        self.said = Some((text.clone(), Instant::now()));
+        text
     }
 
     /// The rest of what was being said: the job begun with the first half starts again with the whole.
