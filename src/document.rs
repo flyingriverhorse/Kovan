@@ -271,8 +271,9 @@ const MONTHS: [(&str, u32); 24] = [
     ("december", 12),
 ];
 
-/// The day, month and year in a text that is a date, in whatever order and form it is written.
-fn dates(text: &str) -> Vec<[u32; 3]> {
+/// The dates in a text: year, month and day, in whatever order and form they are written.
+/// 03/04/2026 can be read in two ways: then it is `false` with the numbers as they stand, and equals only its like.
+fn dates(text: &str) -> Vec<(bool, [u32; 3])> {
     let ascii: String = text
         .chars()
         .map(|c| match c {
@@ -285,20 +286,33 @@ fn dates(text: &str) -> Vec<[u32; 3]> {
             c => c,
         })
         .collect();
-    let words: Vec<u32> = ascii
+    // Each word as a number (a month's name is 100,000 and its number), and whether a dot follows it.
+    let words: Vec<(u32, bool)> = ascii
         .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.parse().ok().or_else(|| MONTHS.iter().find(|(name, _)| *name == w).map(|(_, n)| 100_000 + n)).unwrap_or(u32::MAX))
+        .split_inclusive(|c: char| !c.is_alphanumeric())
+        .map(|w| (w.trim_end_matches(|c: char| !c.is_alphanumeric()), w.ends_with('.')))
+        .filter(|(w, _)| !w.is_empty())
+        .map(|(w, dot)| {
+            let month = || MONTHS.iter().find(|(name, _)| *name == w).map(|(_, n)| 100_000 + n);
+            (w.parse().ok().or_else(month).unwrap_or(u32::MAX), dot)
+        })
         .collect();
+    let named = |n: u32| (100_001..=100_012).contains(&n).then(|| n - 100_000);
     words
         .windows(3)
         .filter_map(|three| {
-            let year = three.iter().find(|n| (1900..2200).contains(*n))?;
-            let mut rest: Vec<u32> =
-                three.iter().filter(|n| *n != year).map(|n| if *n > 100_000 && *n != u32::MAX { n - 100_000 } else { *n }).collect();
-            rest.sort();
-            (rest.len() == 2 && rest[0] >= 1 && rest[0] <= 12 && rest[1] <= 31).then(|| [*year, rest[0], rest[1]])
+            let at = three.iter().position(|(n, _)| (1900..2200).contains(n))?;
+            let (one, two) = (three[usize::from(at == 0)].0, three[if at == 2 { 1 } else { 2 }].0);
+            let dotted = three[0].1 && three[1].1;
+            let (sure, month, day) = match (named(one), named(two)) {
+                (Some(month), _) => (true, month, two),
+                (_, Some(month)) => (true, month, one),
+                _ if one > 12 => (true, two, one),
+                _ if two > 12 || at == 0 => (true, one, two),
+                _ if dotted => (true, two, one),
+                _ => (one == two, one, two),
+            };
+            ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some((sure, [three[at].0, month, day]))
         })
         .collect()
 }
@@ -368,6 +382,10 @@ mod tests {
         assert!(stands_in("1314.60", "Toplam: 1.314,60 TL") && stands_in("1,314.6", "Toplam: 1.314,60 TL"));
         assert!(stands_in("2026-12-28", "Son ödeme 28.12.2026") && stands_in("28/12/2026", "Due 28 December 2026"));
         assert!(stands_in("12.12.2026", "Tarih: 12 Aralık 2026"));
+        assert!(stands_in("2026-04-03", "Tarih 03.04.2026") && !stands_in("2026-03-04", "Tarih 03.04.2026"));
+        assert!(stands_in("03/04/2026", "Date 03/04/2026") && !stands_in("04/03/2026", "Date 03/04/2026"));
+        assert!(!stands_in("2026-04-03", "Date 03/04/2026") && !stands_in("2026-03-04", "Date 03/04/2026")); // (either may be meant)
+        assert!(stands_in("2026-04-03", "April 3, 2026") && stands_in("04/13/2026", "13.04.2026"));
         assert!(
             stands_in("AURORA ENERJİ", "Aurora Enerji A.Ş.")
                 && stands_in("TR330006100519786457841326", "IBAN: TR33 0006 1005 1978 6457 8413 26")

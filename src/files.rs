@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,7 +28,13 @@ pub struct Op {
     pub folder: bool,
     /// The wanted name was taken: it got a number.
     pub renumbered: bool,
+    /// A copy as it was right after it was made: undoing leaves it alone if it is different by then.
+    #[serde(default)]
+    copied: Option<State>,
 }
+
+/// How many files and folders, their size together, and when the newest was changed.
+type State = (u64, u64, SystemTime);
 
 /// What was done in one go; written to disk so that it can be undone later too.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +56,11 @@ fn name_of(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// `\\?\C:\Windows` and `\\.\C:\Windows` are C:\Windows too, written past the checks below.
+fn is_device(low: &str) -> bool {
+    low.starts_with("\\\\?\\") || low.starts_with("\\\\.\\")
+}
+
 /// Windows, programs, whole drives and the user's folder itself are not for such work.
 fn forbidden(path: &Path) -> bool {
     let low = key(path);
@@ -65,6 +76,7 @@ fn forbidden(path: &Path) -> bool {
     ];
     let whole = ["\\users", "\\windows", "\\program files", "\\program files (x86)", "\\programdata"];
     parts == 0
+        || is_device(low)
         || (cfg!(windows) && low.contains("\\users\\") && parts <= 2)
         || system.iter().any(|s| low.get(2..).is_some_and(|rest| rest.starts_with(s)))
         || whole.iter().any(|w| low.get(2..) == Some(w))
@@ -133,7 +145,7 @@ pub fn plan(actions: &[Value]) -> Result<Vec<Op>, String> {
                 continue; // (two patterns met on the same file: the first counts)
             }
             let about = std::fs::metadata(&from).map_err(|e| format!("{}: {e}", from.display()))?;
-            let mut op = Op { kind, to: PathBuf::new(), size: about.len(), folder: about.is_dir(), renumbered: false, from };
+            let mut op = Op { kind, to: PathBuf::new(), size: about.len(), folder: about.is_dir(), renumbered: false, copied: None, from };
             if kind != Kind::Delete {
                 op.to = target(&op, get("to"), (get("find"), get("replace")), many, (n + 1, count))?;
                 if op.to == op.from {
@@ -204,16 +216,36 @@ fn numbered(path: &Path, number: usize) -> PathBuf {
     }
 }
 
-fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copies to a place where nothing is yet; what fails halfway leaves nothing there.
+fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
+    copy_tree(from, to).map_err(|e| {
+        let _ = if to.is_dir() { std::fs::remove_dir_all(to) } else { std::fs::remove_file(to) };
+        e.to_string()
+    })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_dir() {
         return std::fs::copy(from, to).map(|_| ());
     }
     std::fs::create_dir_all(to)?;
     for one in std::fs::read_dir(from)? {
         let one = one?;
-        copy_all(&one.path(), &to.join(one.file_name()))?;
+        copy_tree(&one.path(), &to.join(one.file_name()))?;
     }
     Ok(())
+}
+
+fn state_of(path: &Path) -> std::io::Result<State> {
+    let about = std::fs::metadata(path)?;
+    let mut all = (1, about.len(), about.modified()?);
+    if about.is_dir() {
+        for one in std::fs::read_dir(path)? {
+            let (count, size, newest) = state_of(&one?.path())?;
+            all = (all.0 + count, all.1 + size, all.2.max(newest));
+        }
+    }
+    Ok(all)
 }
 
 /// Moves without ever taking the place of another file; to another drive by copying first.
@@ -224,10 +256,7 @@ fn carry(from: &Path, to: &Path) -> Result<(), String> {
     match std::fs::rename(from, to) {
         // (17: another drive in Windows, 18: elsewhere)
         Err(e) if matches!(e.raw_os_error(), Some(17 | 18)) => {
-            if let Err(e) = copy_all(from, to) {
-                let _ = if to.is_dir() { std::fs::remove_dir_all(to) } else { std::fs::remove_file(to) }; // (our own half copy)
-                return Err(e.to_string());
-            }
+            copy_all(from, to)?;
             if from.is_dir() { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }
                 .map_err(|e| format!("copied, but the old one stays: {e}"))
         }
@@ -272,7 +301,7 @@ pub fn perform(title: &str, ops: Vec<Op>, stop: &Stop) -> Result<(Batch, Vec<(Op
     // Written before the first step: if the computer goes off in between it can still be undone.
     write(&batch).map_err(|e| format!("the way back could not be kept, so nothing was done: {e}"))?;
     let (mut done, mut failed) = (vec![], vec![]);
-    for op in std::mem::take(&mut batch.ops) {
+    for mut op in std::mem::take(&mut batch.ops) {
         if stop.is_set() {
             failed.push((op, "stopped".into()));
             continue;
@@ -281,11 +310,16 @@ pub fn perform(title: &str, ops: Vec<Op>, stop: &Stop) -> Result<(Batch, Vec<(Op
             Kind::Delete => desktop::recycle(&op.from),
             _ if !op.from.exists() => Err("it is not there any more".into()),
             Kind::Copy if op.to.exists() => Err("something with that name is there now".into()),
-            Kind::Copy => make_way(&op.to, &mut batch.made).and_then(|()| copy_all(&op.from, &op.to).map_err(|e| e.to_string())),
+            Kind::Copy => make_way(&op.to, &mut batch.made).and_then(|()| copy_all(&op.from, &op.to)),
             _ => make_way(&op.to, &mut batch.made).and_then(|()| carry(&op.from, &op.to)),
         };
         match result {
-            Ok(()) => done.push(op),
+            Ok(()) => {
+                if op.kind == Kind::Copy {
+                    op.copied = state_of(&op.to).ok();
+                }
+                done.push(op)
+            }
             Err(why) => failed.push((op, why)),
         }
     }
@@ -341,8 +375,8 @@ pub fn undo(id: Option<&str>) -> Result<Undone, String> {
                 continue;
             }
             _ if !op.to.exists() => Err("it is not where it was put".to_string()),
-            Kind::Copy if !op.folder && std::fs::metadata(&op.to).is_ok_and(|m| m.len() != op.size) => {
-                Err("the copy was changed since".into())
+            Kind::Copy if op.copied.is_none() || state_of(&op.to).ok() != op.copied => {
+                Err("the copy was changed since, or never finished".into())
             }
             Kind::Copy => desktop::recycle(&op.to),
             _ => make_way(&op.from, &mut vec![]).and_then(|()| carry(&op.to, &op.from)),
@@ -415,6 +449,40 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_the_user_changed_stays() {
+        let home = place("changed");
+        let path = |p: &str| home.join(p).display().to_string();
+        let ops = plan(&[
+            json!({"do": "copy", "from": path("in/note.txt"), "to": path("copy.txt")}),
+            json!({"do": "copy", "from": path("in"), "to": path("all")}),
+            json!({"do": "copy", "from": path("in"), "to": path("same")}),
+        ])
+        .unwrap();
+        let (batch, failed) = perform("test", ops, &Stop::default()).unwrap();
+        assert!(failed.is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(home.join("copy.txt"), "NOTE.TXT").unwrap(); // (as long as before)
+        std::fs::write(home.join("all/a.pdf"), "A.PDF").unwrap();
+        let told = undo(Some(&batch.id)).unwrap();
+        assert_eq!((told.back, told.stayed.len()), (1, 2));
+        assert!(home.join("copy.txt").exists() && home.join("all/a.pdf").exists() && !home.join("same").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn half_a_copy_does_not_stay() {
+        let home = place("half");
+        let path = |p: &str| home.join(p).display().to_string();
+        std::os::unix::fs::symlink(home.join("nowhere"), home.join("in/broken")).unwrap();
+        let ops = plan(&[json!({"do": "copy", "from": path("in"), "to": path("all")})]).unwrap();
+        let (batch, failed) = perform("test", ops, &Stop::default()).unwrap();
+        assert_eq!((batch.ops.len(), failed.len()), (0, 1));
+        assert!(!home.join("all").exists() && home.join("in/a.pdf").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn batches_that_start_together_have_their_own_way_back() {
         let ids: HashSet<String> = std::thread::scope(|scope| {
             let all: Vec<_> = (0..8).map(|_| scope.spawn(|| new_id().unwrap())).collect();
@@ -431,6 +499,10 @@ mod tests {
         for path in ["C:\\Windows\\System32\\x.dll", "C:\\", "relative.txt", "C:\\Program Files\\a\\b.txt", "/a/../b"] {
             assert!(forbidden(Path::new(path)) || !cfg!(windows) && path.starts_with('C'), "{path}");
         }
+        for path in ["\\\\?\\C:\\Windows\\x.dll", "\\\\.\\C:\\Windows\\x.dll", "//?/C:/Windows/x.dll"] {
+            assert!(is_device(&key(Path::new(path))) && forbidden(Path::new(path)), "{path}");
+        }
+        assert!(!is_device(&key(Path::new("\\\\server\\share\\a.txt"))));
         assert!(bad_name("a?b") && bad_name("") && bad_name("end.") && !bad_name("Fatura 2026-12.pdf"));
         assert!(plan(&[json!({"do": "burn", "from": "/x"})]).is_err() && plan(&[json!({"do": "delete", "from": "/no/such"})]).is_err());
     }

@@ -298,11 +298,24 @@ pub fn runs_what_is_typed(target: &Target) -> bool {
         || (target.process == "explorer.exe" && target.class == "#32770")
 }
 
+/// What a call would run as a command, by whichever way; empty if it runs none.
+fn command_of(tool: &str, args: &Value, target: &Target) -> String {
+    let web = text(args, "target").trim().to_lowercase().starts_with("http");
+    match tool {
+        "run_powershell" => text(args, "command").into(),
+        "open" if !web => format!("{} {}", text(args, "target"), text(args, "arguments")),
+        "type_text" | "set_text" | "press_keys" if runs_what_is_typed(target) || opens_commands(text(args, "keys")) => {
+            format!("{} {}", text(args, "text"), text(args, "then_type"))
+        }
+        _ => String::new(),
+    }
+}
+
 pub fn judge(mode: Mode, tool: &str, args: &Value, target: &Target) -> Verdict {
     let ask = |why: &str| Verdict::Ask { why: why.into(), always: false };
     let always = |why: &str| Verdict::Ask { why: why.into(), always: true };
 
-    if tool == "run_powershell" && destructive(text(args, "command")) {
+    if destructive(&command_of(tool, args, target)) {
         return always(t(
             "Bu komut geri alınamayacak bir şey silebilir ya da güvenliği kapatabilir.",
             "This command may delete something for good or switch off security.",
@@ -494,6 +507,33 @@ mod tests {
         }
         for command in ["Get-ChildItem C:\\ -Recurse", "Remove-Item .\\eski.txt", "Remove-Item D:\\proje\\build -Recurse"] {
             assert!(!asks(Mode::FullAuto, "run_powershell", json!({"command": command}), Target::default()), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_destructive_command_is_asked_whichever_way_it_is_run() {
+        let wipe = "cmd /c rd /s /q C:\\Windows";
+        let run = || Target { process: "explorer.exe".into(), class: "#32770".into(), element: String::new() };
+        for (tool, args, target) in [
+            ("type_text", json!({"text": wipe}), at("cmd.exe", "")),
+            ("type_text", json!({"text": "Format-Volume -DriveLetter D\n"}), at("windowsterminal.exe", "")),
+            ("set_text", json!({"element": 1, "text": wipe}), run()),
+            ("press_keys", json!({"keys": "ctrl+a", "then_type": wipe}), at("powershell.exe", "")),
+            ("press_keys", json!({"keys": "win+r", "then_type": wipe}), at("notepad.exe", "")),
+            ("open", json!({"target": "cmd.exe", "arguments": "/c rd /s /q C:\\Windows"}), Target::default()),
+            ("open", json!({"target": "diskpart"}), Target::default()),
+        ] {
+            for mode in Mode::ALL {
+                assert!(matches!(judge(mode, tool, &args, &target), Verdict::Ask { always: true, .. }), "{tool} {args}");
+            }
+        }
+        for (tool, args, target) in [
+            ("type_text", json!({"text": "git status\n"}), at("cmd.exe", "")),
+            ("type_text", json!({"text": wipe}), at("notepad.exe", "")),
+            ("open", json!({"target": "cmd.exe"}), Target::default()),
+            ("open", json!({"target": "https://example.com/diskpart"}), Target::default()),
+        ] {
+            assert!(!asks(Mode::FullAuto, tool, args.clone(), target), "{tool} {args}");
         }
     }
 

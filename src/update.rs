@@ -169,8 +169,9 @@ fn unpack(bytes: &[u8], home: &Path) -> Result<(), String> {
             return Err(format!("the package has no {need}"));
         }
     }
-    let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
-    let put = |moved: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
+    // What was written, and where the file that stood there went.
+    let mut moved: Vec<(PathBuf, Option<PathBuf>)> = vec![];
+    let put = |moved: &mut Vec<(PathBuf, Option<PathBuf>)>| -> Result<(), String> {
         for (inside, data) in &files {
             let place = home.join(inside);
             if std::fs::read(&place).is_ok_and(|old| old == *data) {
@@ -181,7 +182,9 @@ fn unpack(bytes: &[u8], home: &Path) -> Result<(), String> {
                 let old = PathBuf::from(format!("{}.old", place.display()));
                 let _ = std::fs::remove_file(&old);
                 std::fs::rename(&place, &old).map_err(|e| format!("{}: {e}", inside.display()))?;
-                moved.push((place.clone(), old));
+                moved.push((place.clone(), Some(old)));
+            } else {
+                moved.push((place.clone(), None));
             }
             std::fs::write(&place, data).map_err(|e| format!("{}: {e}", inside.display()))?;
         }
@@ -191,7 +194,9 @@ fn unpack(bytes: &[u8], home: &Path) -> Result<(), String> {
         // It did not work: put the old ones back.
         for (place, old) in moved.iter().rev() {
             let _ = std::fs::remove_file(place);
-            let _ = std::fs::rename(old, place);
+            if let Some(old) = old {
+                let _ = std::fs::rename(old, place);
+            }
         }
     })
 }
@@ -279,10 +284,13 @@ mod tests {
             package(&[("Kovan/kovan.exe", b"MZ new")]),
             package(&[("Other/kovan.exe", b"MZ new")]),
             package(&[("Kovan/../../bad.exe", b"MZ"), ("Kovan/kovan.exe", b"MZ"), ("Kovan/kovan-cli.exe", b"MZ")]),
+            // (mine.txt is a file, so the last one cannot be written.)
+            package(&[("Kovan/kovan.exe", b"MZ new"), ("Kovan/kovan-cli.exe", b"MZ cli"), ("Kovan/mine.txt/x", b"x")]),
             b"not a zip".to_vec(),
         ] {
             assert!(unpack(&bad, &home).is_err());
             assert_eq!(read("kovan.exe"), b"MZ old");
+            assert!(!home.join("kovan-cli.exe").exists());
         }
         unpack(&package(&[("Kovan/kovan.exe", b"MZ new"), ("Kovan/kovan-cli.exe", b"MZ cli"), ("Kovan/source/src/a.rs", b"a")]), &home)
             .unwrap();

@@ -227,7 +227,7 @@ Look at `crash-log.txt` beside `kovan.exe`: it says why.
 ## Known limits
 
 - "Balanced" is a filter, not a guarantee: a button whose name cannot be read may be clicked without asking,
-  and a destructive command written in an unusual way may be missed.
+  and a destructive command written in an unusual way, or typed in pieces, may be missed.
 - Text on the screen or on a page may try to trick the model. Do not use Full auto with pages you do not trust.
 - UAC prompts, the lock screen and programs opened as administrator cannot be used.
 - Screenshots and the text that is read go to the provider of the chosen model (not with a local model).
