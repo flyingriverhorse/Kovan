@@ -275,7 +275,8 @@ fn with_kind(name: String, calls: bool) -> String {
 fn for_calls(id: &str) -> bool {
     #[link(name = "advapi32")]
     extern "system" {
-        fn RegGetValueW(root: isize, key: *const u16, value: *const u16, kinds: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+        fn RegGetValueW(root: isize, key: *const u16, value: *const u16, kinds: u32, kind: *mut u32, data: *mut u16, size: *mut u32)
+            -> i32;
     }
     const LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
     const TEXT: u32 = 2;
