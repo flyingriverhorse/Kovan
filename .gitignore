@@ -1,0 +1,32 @@
+# Kovan itself, unpacked and used here
+/app/
+
+# Built
+target/
+dist/
+*.zip
+*.old
+
+# Downloaded or written by Kovan while it runs
+voice-models/
+crash-log.txt
+voice-log.txt
+test-report.txt
+
+# Python (the Blender scripts)
+__pycache__/
+
+# Editors and systems
+.idea/
+.vscode/
+.vs/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Never in the repository
+.env
+.env.*
+*.pfx
+*.p12
