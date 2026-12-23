@@ -31,6 +31,20 @@ pub fn cuts_in(heard: &str, any: bool) -> bool {
     stops || (any && (words.len() >= 2 || ["tamam", "hayır", "evet", "no", "yes", "okay"].contains(&first.as_str())))
 }
 
+/// Does it break off in the middle, so that more is to come: "Chrome'u aç ve", "Şey...".
+pub fn goes_on(text: &str) -> bool {
+    let text = text.trim_end();
+    let words = plain(text);
+    let last = words.last().map_or("", String::as_str);
+    text.ends_with([',', '…'])
+        || text.ends_with("...")
+        || [
+            "ve", "veya", "ama", "fakat", "ancak", "çünkü", "yani", "şey", "hani", "mesela", "ile", "için", "eee", "ııı", "and", "or",
+            "but", "because", "so", "the", "a", "to", "with", "um", "uh",
+        ]
+        .contains(&last)
+}
+
 /// In silence or noise Whisper invents sentences left over from subtitle sites.
 pub fn made_up(text: &str) -> bool {
     let words = plain(text).join(" ");
@@ -144,6 +158,16 @@ mod tests {
         assert!(!made_up("Teşekkürler, şimdi de müziği aç") && !made_up("Altyazıları aç lütfen, film izliyorum"));
         assert_eq!(without_repeat("Dosyayı göster. Dosyayı gös"), "Dosyayı göster.");
         assert_eq!(without_repeat("Chrome'u aç. Sonra müzik çal."), "Chrome'u aç. Sonra müzik çal.");
+    }
+
+    #[test]
+    fn what_breaks_off_is_waited_for() {
+        for text in ["Chrome'u aç ve", "Şey...", "Önce indirilenleri aç,", "Bunu yap çünkü.", "Open the folder and", "Bir de…"] {
+            assert!(goes_on(text), "{text}");
+        }
+        for text in ["Chrome'u aç.", "Müziği aç", "Dur!", "Open the folder.", "Evet", ""] {
+            assert!(!goes_on(text), "{text}");
+        }
     }
 
     #[test]

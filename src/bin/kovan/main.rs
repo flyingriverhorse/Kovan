@@ -259,6 +259,10 @@ struct App {
     awake: bool,
     last_word: Instant,
     busy_ear: bool,
+    /// What was said last and began a job, and when.
+    said: Option<(String, Instant)>,
+    /// The user began to speak again right after that: they had only paused.
+    goes_on: bool,
     loaded: bool,
     ears: (Sender<Heard>, Receiver<Heard>),
     reader: Reader,
@@ -469,6 +473,8 @@ impl App {
             awake: false,
             last_word: Instant::now(),
             busy_ear: false,
+            said: None,
+            goes_on: false,
             loaded: false,
             ears: channel(),
             reader: Reader::default(),
@@ -1708,6 +1714,9 @@ impl App {
                 }
                 Heard::Busy(busy) => {
                     self.busy_ear = busy;
+                    if busy {
+                        self.goes_on = self.said.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(3));
+                    }
                     self.last_word = Instant::now();
                 }
                 Heard::State { text, bad, fatal } => {
@@ -1769,7 +1778,7 @@ impl App {
         match voice::order(&text) {
             Order::End => self.end_voice(),
             Order::Stop(rest) => {
-                self.leaving = None;
+                (self.leaving, self.said) = (None, None);
                 if let Some(voice) = &self.voice {
                     voice.hush();
                 }
@@ -1800,6 +1809,7 @@ impl App {
                 });
                 let _ = question.reply.send(text);
             }
+            Order::Task(text) if self.goes_on && self.running.is_some() && self.said.is_some() => self.join(&text),
             Order::Task(text) if self.running.is_some() => {
                 self.queued = Some(match self.queued.take() {
                     Some(before) => format!("{before} {text}"),
@@ -1808,9 +1818,22 @@ impl App {
                 self.read_out(&[t("Tamam, bunu bitirince ona geçerim.", "Okay, I will do that when this is done.").into()]);
             }
             Order::Task(text) => {
+                self.said = Some((text.clone(), Instant::now()));
                 self.input = text;
                 self.begin(ctx);
             }
+        }
+    }
+
+    /// The rest of what was being said: the job begun with the first half starts again with the whole.
+    fn join(&mut self, rest: &str) {
+        let (Some(stop), Some((said, at))) = (&self.running, &mut self.said) else { return };
+        *said = format!("{said} {rest}");
+        *at = Instant::now();
+        self.queued = Some(said.clone());
+        stop.set();
+        if let Some(voice) = &self.voice {
+            voice.hush();
         }
     }
 

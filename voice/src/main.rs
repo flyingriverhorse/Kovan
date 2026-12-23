@@ -63,7 +63,7 @@ pub struct Config {
     pub voice: i32,
     pub rate: f32,
     pub interrupt: bool,
-    /// This much silence after speech ends the sentence.
+    /// This much silence after speech ends the sentence; twice as much if it sounds unfinished.
     pub pause: Duration,
     pub microphone: String,
 }

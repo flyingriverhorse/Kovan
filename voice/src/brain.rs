@@ -2,7 +2,7 @@
 
 use crate::sound::{Heard, Play, Resample};
 use crate::t;
-use crate::words::{cuts_in, is_call, is_echo, language_of, made_up, without_call, without_repeat};
+use crate::words::{cuts_in, goes_on, is_call, is_echo, language_of, made_up, without_call, without_repeat};
 use crate::{broken, note, state, tell, Config};
 use serde_json::{json, Value};
 use sherpa_onnx::*;
@@ -407,8 +407,6 @@ struct Ear {
     /// The short moment before speech, so that the first syllable is not cut.
     before: Vec<f32>,
     speech: Option<Speech>,
-    /// Finished, its text is awaited: keep it apart from speech that starts next.
-    closing: Vec<Speech>,
     count: u64,
     /// The microphone changed: nothing heard counts until this much silence (samples) has passed.
     hold: usize,
@@ -470,7 +468,6 @@ impl Ear {
             config,
             before: vec![],
             speech: None,
-            closing: vec![],
             count: 0,
             hold: 0,
             works: false,
@@ -562,10 +559,10 @@ impl Ear {
             }
             self.decide();
             // Speech goes on or is being written: Kovan must not fall asleep meanwhile.
-            if self.unsure.is_some_and(|at| at.elapsed() > Duration::from_secs(4)) && self.speech.is_none() && self.closing.is_empty() {
+            if self.unsure.is_some_and(|at| at.elapsed() > Duration::from_secs(4)) && self.speech.is_none() {
                 self.doze_off(); // no speech followed
             }
-            let now = self.speech.is_some() || !self.closing.is_empty();
+            let now = self.speech.is_some();
             if now != hearing {
                 hearing = now;
                 tell(json!({"type": "hearing", "value": now}));
@@ -583,9 +580,8 @@ impl Ear {
 
     /// Asleep: only "Hey Kovan" is looked for. When heard, what follows is the start of the speech.
     fn doze(&mut self, part: &[f32]) {
-        if self.speech.take().is_some() || !self.before.is_empty() || !self.closing.is_empty() {
+        if self.speech.take().is_some() || !self.before.is_empty() {
             self.before.clear();
-            self.closing.clear();
             self.vad.reset();
         }
         let Some((spotter, stream)) = &mut self.spotter else { return };
@@ -726,13 +722,12 @@ impl Ear {
                     self.ask();
                     return;
                 }
-                if speech.asked == Some(speech.version) && since.elapsed() >= pause {
+                // It stays open until its text is there: who goes on speaking meanwhile had only paused.
+                let Some((_, text)) = speech.text.as_ref().filter(|(version, _)| *version == speech.version) else { return };
+                let wait = if goes_on(text) { pause * 2 } else { pause };
+                if since.elapsed() >= wait {
                     let speech = self.speech.take().unwrap();
-                    if speech.text.as_ref().is_some_and(|(version, _)| *version == speech.version) {
-                        self.finish(speech);
-                    } else {
-                        self.closing.push(speech);
-                    }
+                    self.finish(speech);
                 }
             }
             None => {
@@ -768,13 +763,6 @@ impl Ear {
 
     fn written(&mut self, text: Text) {
         self.took = text.took;
-        if let Some(at) = self.closing.iter().position(|s| s.number == text.speech && s.version == text.version) {
-            let mut speech = self.closing.remove(at);
-            speech.sure = text.sure;
-            speech.text = Some((text.version, text.text));
-            self.finish(speech);
-            return;
-        }
         let speaking = self.speaking();
         let Some((over, cut)) = self.speech.as_ref().filter(|s| s.number == text.speech).map(|s| (s.over_voice, s.cut)) else { return };
         let echo = over && !cut && self.echo(&text.text);
