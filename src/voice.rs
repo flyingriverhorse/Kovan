@@ -209,7 +209,7 @@ impl Drop for Talker {
 }
 
 fn config_of(voice: &Voice) -> Value {
-    json!({"language": voice.language, "voice": voice.speaker, "rate": voice.rate, "interrupt": voice.interrupt, "microphone": voice.microphone, "english": crate::lang::english()})
+    json!({"language": voice.language, "voice": voice.speaker, "rate": voice.rate, "interrupt": voice.interrupt, "pause": voice.pause, "microphone": voice.microphone, "english": crate::lang::english()})
 }
 
 // --- the meaning of what was said ----------------------------------------------------------------

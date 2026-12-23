@@ -507,6 +507,9 @@ impl App {
             }
         });
         line(ui, t("Hız", "Speed"), |ui| tuned |= ui.add(egui::Slider::new(&mut voice.rate, 0.7..=1.8).step_by(0.05)).changed());
+        line(ui, t("Sen susunca bekle", "Wait when you pause"), |ui| {
+            tuned |= ui.add(egui::Slider::new(&mut voice.pause, 0.6..=3.0).step_by(0.1).suffix(t(" sn", " s"))).changed();
+        });
         tuned |= switch(
             ui,
             &mut voice.interrupt,

@@ -161,8 +161,8 @@ A recipe that starts more than six times in ten minutes is turned off, in case i
 ## Voice
 
 Press the microphone, write `/voice`, press **Ctrl+Shift+Space** anywhere, or turn on "Hey Kovan" in Settings.
-Turkish and English are told apart by themselves. Your sentence is sent when you finish it, and the answer is
-read while it is being written.
+Turkish and English are told apart by themselves. What you say is sent once you have been quiet for 1.5 seconds (change it
+with "Wait when you pause" in Settings), and the answer is read while it is being written.
 
 - **"Stop" / "Dur"** ends the job. What you say while it works waits its turn.
 - **"Yes" / "No"** answers an approval. Destructive commands are approved with the button only.

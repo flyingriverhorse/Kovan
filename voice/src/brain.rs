@@ -14,8 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const RATE: usize = 16_000;
-/// This much silence after speech ends the sentence; transcribing starts before that.
-const PAUSE: Duration = Duration::from_millis(650);
+/// After this much silence transcribing starts; the sentence ends after `Config::pause`.
 const HURRY: Duration = Duration::from_millis(220);
 
 #[derive(Default)]
@@ -714,6 +713,7 @@ impl Ear {
 
     /// Should it be transcribed now, is the sentence over?
     fn decide(&mut self) {
+        let pause = self.config.lock().unwrap().pause;
         let Some(speech) = &self.speech else { return };
         let long = speech.voiced as f32 / RATE as f32;
         match speech.quiet_since {
@@ -726,7 +726,7 @@ impl Ear {
                     self.ask();
                     return;
                 }
-                if speech.asked == Some(speech.version) && since.elapsed() >= PAUSE {
+                if speech.asked == Some(speech.version) && since.elapsed() >= pause {
                     let speech = self.speech.take().unwrap();
                     if speech.text.as_ref().is_some_and(|(version, _)| *version == speech.version) {
                         self.finish(speech);

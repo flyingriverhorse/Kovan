@@ -12,6 +12,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// An event for Kovan.
 pub fn tell(event: Value) {
@@ -62,6 +63,8 @@ pub struct Config {
     pub voice: i32,
     pub rate: f32,
     pub interrupt: bool,
+    /// This much silence after speech ends the sentence.
+    pub pause: Duration,
     pub microphone: String,
 }
 
@@ -73,6 +76,7 @@ impl Config {
             voice: value["voice"].as_i64().unwrap_or(0).clamp(0, 9) as i32,
             rate: value["rate"].as_f64().unwrap_or(1.1).clamp(0.5, 2.0) as f32,
             interrupt: value["interrupt"].as_bool().unwrap_or(true),
+            pause: Duration::from_secs_f64(value["pause"].as_f64().unwrap_or(1.5).clamp(0.6, 3.0)),
             microphone: value["microphone"].as_str().unwrap_or("").into(),
         }
     }
@@ -119,5 +123,19 @@ fn wait_for_end() {
         if line.is_err() || line.is_ok_and(|l| l.contains("\"end\"")) {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pause_is_read_and_kept_sensible() {
+        let pause = |value: Value| Config::read(&value).pause.as_millis();
+        assert_eq!(pause(json!({})), 1500);
+        assert_eq!(pause(json!({"pause": 2.0})), 2000);
+        assert_eq!(pause(json!({"pause": 0})), 600);
+        assert_eq!(pause(json!({"pause": 60})), 3000);
     }
 }

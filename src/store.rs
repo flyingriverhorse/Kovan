@@ -75,11 +75,13 @@ pub struct Voice {
     pub rate: f32,
     /// Can Kovan be interrupted while speaking.
     pub interrupt: bool,
+    /// Seconds of silence after which what the user says is finished.
+    pub pause: f32,
 }
 
 impl Default for Voice {
     fn default() -> Self {
-        Voice { language: String::new(), speaker: 0, microphone: String::new(), rate: 1.1, interrupt: true }
+        Voice { language: String::new(), speaker: 0, microphone: String::new(), rate: 1.1, interrupt: true, pause: 1.5 }
     }
 }
 
