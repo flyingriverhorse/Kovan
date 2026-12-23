@@ -1,6 +1,7 @@
-//! The voice models: too large for Kovan's own package (1.1 GB), so they are downloaded once, when
-//! the voice is first used and the user agrees. They come from the releases of sherpa-onnx, the
-//! engine that runs them; a file that is not exactly the known one is not installed.
+//! The voice models: too large for Kovan's own package (1.1 GB, and 0.6 GB more for a graphics card), so they are
+//! downloaded once, when the voice is first used and the user agrees. They come from the releases of sherpa-onnx, the
+//! engine that runs them, and the one for the card from whisper.cpp's page; a file that is not exactly the known one
+//! is not installed.
 
 use crate::lang::t;
 use crate::proc::Stop;
@@ -9,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 struct Part {
@@ -21,7 +23,7 @@ struct Part {
     files: &'static [(&'static str, u64)],
 }
 
-const PARTS: [Part; 3] = [
+static PARTS: [Part; 3] = [
     Part {
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
         sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
@@ -53,6 +55,52 @@ const PARTS: [Part; 3] = [
     },
 ];
 
+/// The same Whisper for the graphics card (whisper.cpp reads no ONNX files).
+static CARD: Part = Part {
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    bytes: 574_041_195,
+    folder: "",
+    files: &[("ggml-large-v3-turbo-q5_0.bin", 574_041_195)],
+};
+
+/// Is there an NVIDIA card: its driver puts this file there.
+pub fn has_nvidia() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default();
+        cfg!(windows) && windows.join("System32").join("nvapi64.dll").is_file()
+    })
+}
+
+/// Should the graphics card write speech down (`ears` of the voice settings).
+pub fn uses_card(ears: &str) -> bool {
+    let able = std::env::current_exe().is_ok_and(|e| e.with_file_name("kovan-card.dll").is_file());
+    able && wants_card(ears, has_nvidia())
+}
+
+fn wants_card(ears: &str, nvidia: bool) -> bool {
+    match ears {
+        "card" => true,
+        "cpu" => false,
+        _ => nvidia,
+    }
+}
+
+fn parts(card: bool) -> Vec<&'static Part> {
+    PARTS.iter().chain(card.then_some(&CARD)).collect()
+}
+
+/// The model for the graphics card, if it is to be used and is there.
+pub fn card_model(ears: &str) -> Option<PathBuf> {
+    ready().filter(|folder| uses_card(ears) && CARD.whole(folder)).map(|folder| folder.join(CARD.name()))
+}
+
+/// Nothing is missing, for the card neither if it is to be used.
+pub fn complete(ears: &str) -> bool {
+    ready().is_some_and(|folder| parts(uses_card(ears)).iter().all(|part| part.whole(&folder)))
+}
+
 impl Part {
     /// All its files are there at full size: a copy that was cut short is shorter, and the engine
     /// would only say that it cannot open it.
@@ -76,7 +124,7 @@ pub fn ready() -> Option<PathBuf> {
 }
 
 /// Where they will be put, and how many bytes are still to be downloaded.
-fn target() -> (PathBuf, u64) {
+fn target(card: bool) -> (PathBuf, u64) {
     let writable = |folder: &PathBuf| {
         let try_out = folder.join("try");
         let good = fs::create_dir_all(folder).is_ok() && fs::write(&try_out, b"").is_ok();
@@ -84,8 +132,8 @@ fn target() -> (PathBuf, u64) {
         good
     };
     let [beside, own] = places();
-    let folder = if writable(&beside) { beside } else { own };
-    let left = PARTS
+    let folder = ready().unwrap_or_else(|| if writable(&beside) { beside } else { own });
+    let left = parts(card)
         .iter()
         .filter(|p| !p.whole(&folder))
         .map(|p| p.bytes - fs::metadata(partial(&folder, p)).map_or(0, |m| m.len()).min(p.bytes))
@@ -94,8 +142,8 @@ fn target() -> (PathBuf, u64) {
 }
 
 /// Megabytes still to be downloaded.
-pub fn megabytes() -> u64 {
-    target().1.div_ceil(1_000_000)
+pub fn megabytes(ears: &str) -> u64 {
+    target(uses_card(ears)).1.div_ceil(1_000_000)
 }
 
 fn partial(folder: &Path, part: &Part) -> PathBuf {
@@ -111,10 +159,11 @@ pub enum Stage {
 }
 
 /// Downloads what is missing. If it is stopped or the connection breaks, the next call goes on from there.
-pub fn fetch(stop: &Stop, tell: &dyn Fn(Stage)) -> Result<PathBuf, String> {
-    let (folder, _) = target();
+pub fn fetch(ears: &str, stop: &Stop, tell: &dyn Fn(Stage)) -> Result<PathBuf, String> {
+    let card = uses_card(ears);
+    let (folder, _) = target(card);
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    fetch_into(&folder, &PARTS, stop, tell)?;
+    fetch_into(&folder, &parts(card), stop, tell)?;
     // (The small wake-word model comes in Kovan's package; it must be in the same folder.)
     let (from, to) = (places()[0].join("kws"), folder.join("kws"));
     if !to.is_dir() && from.is_dir() {
@@ -126,8 +175,8 @@ pub fn fetch(stop: &Stop, tell: &dyn Fn(Stage)) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-fn fetch_into(folder: &Path, parts: &[Part], stop: &Stop, tell: &dyn Fn(Stage)) -> Result<(), String> {
-    let wanted: Vec<&Part> = parts.iter().filter(|p| !p.whole(folder)).collect();
+fn fetch_into(folder: &Path, parts: &[&Part], stop: &Stop, tell: &dyn Fn(Stage)) -> Result<(), String> {
+    let wanted: Vec<&Part> = parts.iter().copied().filter(|p| !p.whole(folder)).collect();
     let all: u64 = wanted.iter().map(|p| p.bytes).sum();
     let mut before = 0;
     for part in &wanted {
@@ -281,6 +330,15 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn the_card_is_used_when_it_is_nvidia_or_chosen() {
+        let wants = |ears| (wants_card(ears, true), wants_card(ears, false));
+        assert_eq!((wants(""), wants("card"), wants("cpu")), ((true, false), (true, true), (false, false)));
+        assert_eq!((parts(false).len(), parts(true).len()), (3, 4));
+        assert_eq!(CARD.name(), CARD.files[0].0); // it is put there under the name of the download
+        assert!(!uses_card("card")); // there is no kovan-card.dll beside the tests
+    }
+
     /// A server that breaks the first connection half way and honours ranges.
     #[test]
     fn a_broken_download_goes_on_and_a_wrong_file_is_refused() {
@@ -312,12 +370,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("kovan-models-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let good: &'static str = Box::leak(Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect::<String>().into_boxed_str());
-        let part = |sha256| [Part { url, sha256, bytes: 900_000, folder: "", files: &[("a.bin", 900_000)] }];
-        fetch_into(&folder, &part(good), &Stop::default(), &|_| {}).unwrap();
+        let part = |sha256| Part { url, sha256, bytes: 900_000, folder: "", files: &[("a.bin", 900_000)] };
+        fetch_into(&folder, &[&part(good)], &Stop::default(), &|_| {}).unwrap();
         assert_eq!(fs::read(folder.join("a.bin")).unwrap(), data);
         assert_eq!(*asked.lock().unwrap(), [0, 400_000]);
         fs::remove_file(folder.join("a.bin")).unwrap();
-        assert!(fetch_into(&folder, &part("00"), &Stop::default(), &|_| {}).is_err());
+        assert!(fetch_into(&folder, &[&part("00")], &Stop::default(), &|_| {}).is_err());
         assert!(fs::read_dir(&folder).unwrap().next().is_none());
         fs::remove_dir_all(&folder).unwrap();
     }

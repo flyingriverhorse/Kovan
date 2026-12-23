@@ -86,7 +86,8 @@ GitHub for a newer version when it opens, and you can turn that off.
    > *Find this month's invoices in Downloads, move them to Documents\Invoices and tell me the total.*
 
 To talk instead, press the microphone or **Ctrl+Shift+Space**. The first time, Kovan offers to download the voice
-models (about 690 MB). On *Automatic*, the CLIs are tried in turn, and if one cannot finish the next goes on from there.
+models (about 690 MB; 574 MB more to use an NVIDIA card). On *Automatic*, the CLIs are tried in turn, and if one cannot
+finish the next goes on from there.
 
 `Test.cmd` checks everything on your computer without contacting a model.
 

@@ -683,11 +683,12 @@ impl App {
     /// The voice models: asks before downloading, then shows how far it is.
     fn fetching_card(&mut self, ui: &mut Ui) {
         let Some(fetching) = &self.fetching else { return };
-        let (mut go, mut close) = (false, false);
+        let (mut go, mut close, only_card) = (false, false, fetching.only_card);
+        let waiting = fetching.work.is_none();
         egui::Frame::new().fill(c().raised).stroke(Stroke::new(1.0_f32, if fetching.failed.is_some() { c().red } else { c().honey })).corner_radius(10).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let working = fetching.work.is_some();
-            ui.label(bold(if working { t("Ses modelleri iniyor", "Downloading the voice models") } else { t("Sesli konuşma için bir kez indirme gerekiyor", "Voice needs one download") }, 15.0));
+            ui.label(bold(if working { t("Ses modelleri iniyor", "Downloading the voice models") } else if only_card { t("Ekran kartın yazıya dökmeyi çok hızlandırabilir", "Your graphics card can write speech down much faster") } else { t("Sesli konuşma için bir kez indirme gerekiyor", "Voice needs one download") }, 15.0));
             if let Some(why) = &fetching.failed {
                 ui.add(egui::Label::new(small(kovan::tr!("Olmadı: {}. Kaldığı yerden sürer.", "That did not work: {}. It goes on from where it was.", clip(why, 200))).color(c().red)).wrap());
             }
@@ -704,18 +705,25 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button(t("Durdur", "Stop")).clicked());
                 });
             } else {
-                ui.add(egui::Label::new(small(kovan::tr!("{} MB iner, diskte 1,2 GB tutar. Dinleyen ve konuşan modeller bu bilgisayarda çalışır, sesin hiçbir yere gitmez. Bitince kendiliğinden açılır.", "{} MB to download, 1.2 GB on disk. The models that listen and speak run on this computer; your voice goes nowhere. It starts by itself when done.", fetching.megabytes))).wrap());
+                let text = if only_card {
+                    kovan::tr!("Bunun için bir model iner: {} MB. Kart bu modelle yalnız bu bilgisayarda çalışır, sesin hiçbir yere gitmez. Seçimi Ayarlar > Ses'ten değiştirebilirsin.", "It needs one more model: {} MB. The card runs it on this computer only; your voice goes nowhere. You can change the choice in Settings > Voice.", fetching.megabytes)
+                } else {
+                    kovan::tr!("{} MB iner, diskte 1,2 GB tutar (ekran kartının modeliyle 1,8 GB). Dinleyen ve konuşan modeller bu bilgisayarda çalışır, sesin hiçbir yere gitmez. Bitince kendiliğinden açılır.", "{} MB to download, 1.2 GB on disk (1.8 GB with the model for the graphics card). The models that listen and speak run on this computer; your voice goes nowhere. It starts by itself when done.", fetching.megabytes)
+                };
+                ui.add(egui::Label::new(small(text)).wrap());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     go = ui.add(crate::look::primary(t("İndir", "Download"))).clicked();
-                    close = ui.button(t("Şimdi değil", "Not now")).clicked();
+                    close = ui.button(if only_card { t("İşlemciyle devam et", "Go on with the processor") } else { t("Şimdi değil", "Not now") }).clicked();
                 });
             }
         });
         if go {
             self.fetch_voice(&ui.ctx().clone());
         }
-        if close {
+        if close && only_card && waiting {
+            self.without_card(&ui.ctx().clone());
+        } else if close {
             if let Some(stop) = self.fetching.take().and_then(|f| f.work) {
                 stop.set();
             }

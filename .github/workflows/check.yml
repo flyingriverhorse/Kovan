@@ -108,8 +108,46 @@ jobs:
           RUSTFLAGS: -D warnings
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/voice
 
+  card:
+    name: Graphics card library
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VULKAN: 1.4.357.0
+      VULKAN_SHA256: 81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: kovan-card.dll
+          key: card-${{ env.VULKAN }}-${{ hashFiles('voice/card/*') }}
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdk = "$env:RUNNER_TEMP\sdk.exe"
+          curl.exe -fsSL --retry 5 -o $sdk "https://sdk.lunarg.com/sdk/download/$env:VULKAN/windows/vulkansdk-windows-X64-$env:VULKAN.exe"
+          if ((Get-FileHash $sdk).Hash -ne $env:VULKAN_SHA256) { throw 'this is not the expected Vulkan SDK' }
+          & $sdk --accept-licenses --default-answer --confirm-command install | Out-Default
+          $env:VULKAN_SDK = "C:\VulkanSDK\$env:VULKAN"
+          cmake -S voice/card -B built -A x64
+          cmake --build built --config Release --target kovan-card -j 4
+          Copy-Item (Get-ChildItem built -Recurse -Filter kovan-card.dll | Select-Object -First 1) kovan-card.dll
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kovan-card
+          path: kovan-card.dll
+          if-no-files-found: error
+          retention-days: 14
+
   package:
     name: Windows package
+    needs: card
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -128,9 +166,14 @@ jobs:
           rustup default "$RUST"
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 zip
+      - uses: actions/download-artifact@v8
+        with:
+          name: kovan-card
+          path: card
       - name: Build
         run: bash scripts/package.sh
         env:
+          KOVAN_CARD: card/kovan-card.dll
           KOVAN_REPOSITORY: ${{ github.repository }}  # where this build looks for newer versions
       - uses: actions/upload-artifact@v7
         with:

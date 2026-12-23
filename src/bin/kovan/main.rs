@@ -118,6 +118,8 @@ enum After {
 struct Fetching {
     after: After,
     megabytes: u64,
+    /// The voice works already, only the model for the graphics card is missing.
+    only_card: bool,
     /// `None` until the user agrees.
     work: Option<Stop>,
     stage: Arc<Mutex<Option<Stage>>>,
@@ -271,6 +273,8 @@ struct App {
     hearing: String,
     muted: bool,
     level: f32,
+    /// The graphics card that writes speech down, or why it cannot.
+    ears_now: (String, bool),
     /// What the voice program said: what is awaited or what went wrong.
     voice_state: (String, bool),
     greeted: bool,
@@ -464,6 +468,7 @@ impl App {
             ),
             sample: None,
             fetching: None,
+            ears_now: Default::default(),
             lists: BTreeMap::new(),
             sample_state: Arc::default(),
             chat_stop: Stop::default(),
@@ -1551,12 +1556,13 @@ impl App {
     fn lacks_voice(&mut self, after: After) -> bool {
         if let Some(fetching) = &mut self.fetching {
             fetching.after = after;
-        } else if voice_models::ready().is_some() {
-            return false;
+        } else if voice_models::complete(&self.settings.voice.ears) || (after == After::Wake && voice_models::ready().is_some()) {
+            return false; // (nobody may be there to be asked about the card: "Hey Kovan" must work without its model)
         } else {
             self.fetching = Some(Fetching {
                 after,
-                megabytes: voice_models::megabytes(),
+                megabytes: voice_models::megabytes(&self.settings.voice.ears),
+                only_card: voice_models::ready().is_some(),
                 work: None,
                 stage: Arc::default(),
                 ended: Arc::default(),
@@ -1573,8 +1579,9 @@ impl App {
         fetching.work = Some(stop.clone());
         fetching.failed = None;
         let (stage, ended, ctx) = (fetching.stage.clone(), fetching.ended.clone(), ctx.clone());
+        let ears = self.settings.voice.ears.clone();
         std::thread::spawn(move || {
-            let done = voice_models::fetch(&stop, &|now| {
+            let done = voice_models::fetch(&ears, &stop, &|now| {
                 *stage.lock().unwrap() = Some(now);
                 ctx.request_repaint_after(Duration::from_millis(200));
             });
@@ -1594,12 +1601,38 @@ impl App {
         *fetching.stage.lock().unwrap() = None;
         fetching.work = None;
         if let Err(why) = done {
-            fetching.megabytes = voice_models::megabytes();
+            fetching.megabytes = voice_models::megabytes(&self.settings.voice.ears);
+            fetching.only_card = voice_models::ready().is_some();
             fetching.failed = Some(why);
             return;
         }
         let after = fetching.after;
         self.fetching = None;
+        self.go_on(after, ctx);
+    }
+
+    /// The user does without the model for the graphics card: the processor writes, and it is not asked again.
+    fn without_card(&mut self, ctx: &egui::Context) {
+        let Some(fetching) = self.fetching.take() else { return };
+        self.settings.voice.ears = "cpu".into();
+        self.keep();
+        self.go_on(fetching.after, ctx);
+    }
+
+    /// Another choice of what writes speech down: a voice that is open starts again with it.
+    fn change_ears(&mut self, ctx: &egui::Context) {
+        self.ears_now = Default::default();
+        if self.voice.is_some() {
+            let asleep = !self.awake;
+            drop(self.voice.take());
+            self.awake = false;
+            self.open_ears(ctx, asleep);
+        } else if voice_models::uses_card(&self.settings.voice.ears) {
+            self.lacks_voice(After::Nothing);
+        }
+    }
+
+    fn go_on(&mut self, after: After, ctx: &egui::Context) {
         match after {
             After::Talk if !self.awake => self.toggle_voice(ctx),
             After::Wake if self.voice.is_none() => self.open_ears(ctx, true),
@@ -1685,6 +1718,7 @@ impl App {
                 continue;
             }
             match heard {
+                Heard::Ears { text, bad } => self.ears_now = (text, bad),
                 Heard::Woke => {
                     self.awake = true;
                     self.greeted = true; // (it shows with a sound that it woke; do not talk over it)

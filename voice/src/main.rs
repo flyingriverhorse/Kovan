@@ -1,9 +1,10 @@
 //! Kovan's ear and voice. Everything happens on this computer: sound is sent nowhere and not recorded.
 //!
 //! Talks to Kovan in JSON, line by line. Input: `say`, `hush`, `sleep`, `mute`, `config`, `end`.
-//! Output: `state`, `level`, `partial`, `final`, `interrupted`, `quiet`, `hearing`, `woke`, `works`, `switched`, `microphones`, `log`.
+//! Output: `state`, `level`, `partial`, `final`, `interrupted`, `quiet`, `hearing`, `woke`, `works`, `ears`, `switched`, `microphones`, `log`.
 
 mod brain;
+mod card;
 mod sound;
 mod words;
 
@@ -83,6 +84,7 @@ impl Config {
 }
 
 fn main() {
+    card::ahead();
     let models = std::env::args_os().nth(1).map(PathBuf::from).unwrap_or_else(|| "voice-models".into());
     let first: Value = std::env::args().nth(2).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let config = Arc::new(Mutex::new(Config::read(&first)));
@@ -90,7 +92,8 @@ fn main() {
         sound::start_speaker().map(|play| brain::Brain::speaker(&models, config.clone(), play))
     } else {
         sound::start(config.clone()).and_then(|(play, record)| {
-            brain::Brain::start(&models, first["asleep"].as_bool().unwrap_or(false), config.clone(), play, record)
+            let card = first["card"].as_str().map(PathBuf::from);
+            brain::Brain::start(&models, card, first["asleep"].as_bool().unwrap_or(false), config.clone(), play, record)
         })
     };
     let brain = match begun {

@@ -178,6 +178,11 @@ The first time, Kovan asks to download the voice models (about 690 MB, 1.2 GB on
 in. They come from the releases of sherpa-onnx and are checked before use; an interrupted download goes on from where it was.
 They are kept in `voice-models` beside `kovan.exe`. (`kovan-cli voice-models` does the same from a terminal.)
 
+With an NVIDIA card, the card writes down what you say, several times faster than the processor. Kovan asks before it
+downloads the model for that (574 MB more, from whisper.cpp's page on Hugging Face). "Written down by" in Settings > Voice
+chooses: *Automatic*, *Graphics card* (others with Vulkan may work too) or *Processor*. If the card cannot be used, the
+processor writes and Settings says why. Speaking always runs on the processor.
+
 All of it happens inside your computer: sound is sent nowhere and not recorded. It takes about 2 GB of memory while
 talking, 70 MB while waiting for its name. If something goes wrong, look at `voice-log.txt`: it says what happened,
 not what you said.
@@ -254,7 +259,8 @@ On Windows, with [Rust](https://rustup.rs) (the MSVC toolchain):
     cargo build --release
 
 The first makes `kovan.exe` and `kovan-cli.exe`, the second `kovan-voice.exe` (it downloads the sherpa-onnx library
-itself). Put the three programs and sherpa-onnx's two `.dll` files in one folder, and `voice/kws` in it as `voice-models\kws`. Tests: `cargo test` in both folders.
+itself). For listening on the graphics card, `voice/card/CMakeLists.txt`
+says how `kovan-card.dll` is built (it needs the Vulkan SDK). Put the three programs, sherpa-onnx's two `.dll` files and that one in one folder, and `voice/kws` in it as `voice-models\kws`. Tests: `cargo test` in both folders.
 
 | Where | What |
 |---|---|
@@ -296,4 +302,5 @@ Pictures in the README come from Kovan with a scripted test model.
 
 The way the CLIs are run was adapted from [KOLONİ](https://github.com/flyingriverhorse/Koloni).
 Listening is Whisper large-v3-turbo (MIT), speaking is Supertonic 3 (OpenRAIL-M), the wake word a sherpa-onnx
-zipformer (Apache-2.0), the engine sherpa-onnx (Apache-2.0) with ONNX Runtime (MIT), echo removal Sonora (BSD-3).
+zipformer (Apache-2.0), the engine sherpa-onnx (Apache-2.0) with ONNX Runtime (MIT), echo removal Sonora (BSD-3),
+listening on the graphics card whisper.cpp (MIT).

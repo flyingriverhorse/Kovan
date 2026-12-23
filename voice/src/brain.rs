@@ -1,5 +1,6 @@
 //! Listening (remove the echo, cut out the speech, write it down) and speaking.
 
+use crate::card::Card;
 use crate::sound::{Heard, Play, Resample};
 use crate::t;
 use crate::words::{cuts_in, is_call, is_echo, language_of, made_up, wait_after, without_call, without_repeat};
@@ -7,7 +8,7 @@ use crate::{broken, note, state, tell, Config};
 use serde_json::{json, Value};
 use sherpa_onnx::*;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -91,6 +92,50 @@ fn whisper(folder: &Path) -> Option<OfflineRecognizer> {
     OfflineRecognizer::create(&config)
 }
 
+/// What writes speech down: the graphics card, or the processor.
+enum Ears {
+    Card(Card),
+    Processor(OfflineRecognizer),
+}
+
+impl Ears {
+    /// On the card if its model is given and it can be; Kovan is told which it became.
+    fn open(folder: &Path, card: Option<&Path>) -> Option<Ears> {
+        match card.map(Card::open) {
+            Some(Ok(card)) => {
+                tell(json!({"type": "ears", "text": card.name}));
+                return Some(Ears::Card(card));
+            }
+            Some(Err(why)) => tell(json!({"type": "ears", "text": why, "bad": true})),
+            None => {}
+        }
+        whisper(folder).map(Ears::Processor)
+    }
+
+    /// The language and the text. If the card fails, the processor takes over from here on.
+    fn hear(&mut self, folder: &Path, sound: &[f32], language: &str) -> (String, String) {
+        if let Ears::Card(card) = self {
+            match card.hear(sound, language) {
+                Ok(heard) => return heard,
+                Err(why) => {
+                    tell(json!({"type": "ears", "text": why, "bad": true}));
+                    let Some(whisper) = whisper(folder) else { return Default::default() };
+                    *self = Ears::Processor(whisper);
+                }
+            }
+        }
+        let Ears::Processor(whisper) = self else { return Default::default() };
+        let stream = whisper.create_stream();
+        if !language.is_empty() {
+            stream.set_option("language", language);
+        }
+        stream.set_option("max_tokens_per_second", "9");
+        stream.accept_waveform(RATE as i32, sound);
+        whisper.decode(&stream);
+        stream.get_result().map(|r| (r.lang.clone(), r.text.clone())).unwrap_or_default()
+    }
+}
+
 fn supertonic(folder: &Path) -> Option<OfflineTts> {
     let place = find(folder, "supertonic")?;
     let file = |name: &str| Some(place.join(name).to_string_lossy().into_owned());
@@ -168,7 +213,15 @@ fn waker(folder: &Path) -> Option<KeywordSpotter> {
 
 impl Brain {
     /// `asleep`: only "Hey Kovan" is waited for; the large models are loaded at the first waking.
-    pub fn start(folder: &Path, asleep: bool, config: Arc<Mutex<Config>>, play: Play, record: Receiver<Heard>) -> Result<Brain, String> {
+    /// `card`: the model for the graphics card, if it is to be used.
+    pub fn start(
+        folder: &Path,
+        card: Option<PathBuf>,
+        asleep: bool,
+        config: Arc<Mutex<Config>>,
+        play: Play,
+        record: Receiver<Heard>,
+    ) -> Result<Brain, String> {
         let missing = |what: &str| crate::tr!("Ses modeli eksik ({what}): {}", "A voice model is missing ({what}): {}", folder.display());
         let vad = listener(folder).ok_or_else(|| missing("silero_vad.onnx"))?;
         for part in ["whisper", "supertonic"] {
@@ -222,10 +275,10 @@ impl Brain {
             let config = config.clone();
             std::thread::spawn(move || {
                 let (folder, why, began) = loaded(0);
-                let ears = whisper(&folder);
+                let ears = Ears::open(&folder, card.as_deref());
                 done_loading(ears.is_some(), why, began);
                 if let Some(ears) = ears {
-                    write_down(ears, jobs, texts, config);
+                    write_down(ears, &folder, jobs, texts, config);
                 }
             });
         }
@@ -325,7 +378,7 @@ fn speak(voice: OfflineTts, sentences: Receiver<(u64, String)>, mouth: Arc<Mouth
     }
 }
 
-fn write_down(ears: OfflineRecognizer, jobs: Receiver<Job>, texts: Sender<Text>, config: Arc<Mutex<Config>>) {
+fn write_down(mut ears: Ears, folder: &Path, jobs: Receiver<Job>, texts: Sender<Text>, config: Arc<Mutex<Config>>) {
     let mut next: Option<Job> = None;
     let mut usual = String::from(if crate::english_now() { "en" } else { "tr" });
     while let Some(mut job) = next.take().or_else(|| jobs.recv().ok()) {
@@ -347,21 +400,11 @@ fn write_down(ears: OfflineRecognizer, jobs: Receiver<Job>, texts: Sender<Text>,
         let mut sound: Vec<f32> = job.sound.iter().map(|x| x * gain).collect();
         sound.extend(std::iter::repeat_n(0.0, RATE * 6 / 10));
         let wanted = config.lock().unwrap().language.clone();
-        let hear = |language: &str| {
-            let stream = ears.create_stream();
-            if !language.is_empty() {
-                stream.set_option("language", language);
-            }
-            stream.set_option("max_tokens_per_second", "9");
-            stream.accept_waveform(RATE as i32, &sound);
-            ears.decode(&stream);
-            stream.get_result().map(|r| (r.lang.clone(), r.text.clone())).unwrap_or_default()
-        };
-        let (language, mut text) = hear(&wanted);
+        let (language, mut text) = ears.hear(folder, &sound, &wanted);
         let known = |l: &str| ["tr", "en"].iter().any(|k| l.trim_matches(['<', '|', '>']) == *k);
         let sure = !wanted.is_empty() || known(&language);
         if !sure && !language.is_empty() && !job.over {
-            text = hear(&usual).1; // a short utterance can confuse the language: take the one spoken last
+            text = ears.hear(folder, &sound, &usual).1; // a short utterance can confuse the language: take the one spoken last
         } else if wanted.is_empty() && known(&language) && long > 1.2 {
             usual = language.trim_matches(['<', '|', '>']).to_string();
         }

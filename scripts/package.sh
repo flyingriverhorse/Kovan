@@ -38,6 +38,14 @@ mkdir -p "$out/voice-models"
 cp "$built/$target/release/kovan.exe" "$built/$target/release/kovan-cli.exe" "$built/voice/$target/release/kovan-voice.exe" "$out/"
 cp "$kept/$name/lib/onnxruntime.dll" "$kept/$name/lib/sherpa-onnx-c-api.dll" "$out/"
 cp -R voice/kws "$out/voice-models/kws"
+# Whisper on the graphics card (voice/card), built on Windows by the check. Without it the processor writes.
+if [ -n "${KOVAN_CARD:-}" ]; then
+  cp "$KOVAN_CARD" "$out/kovan-card.dll"
+  if x86_64-w64-mingw32-objdump -p "$out/kovan-card.dll" | grep -iE 'DLL Name: (msvcp|vcruntime|vcomp)'; then
+    echo "kovan-card.dll needs a library that is not in the package" >&2
+    exit 1
+  fi
+fi
 cp LICENSE scripts/Test.cmd "$out/"
 sed 's#The short version is in the \[README\](../README.md)\.#This is version '"$version"'.#' docs/guide.md > "$out/README.md"
 

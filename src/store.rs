@@ -77,11 +77,13 @@ pub struct Voice {
     pub interrupt: bool,
     /// Seconds of silence after which what the user says is finished.
     pub pause: f32,
+    /// What writes speech down: "card", "cpu", or empty: the graphics card if it is NVIDIA's.
+    pub ears: String,
 }
 
 impl Default for Voice {
     fn default() -> Self {
-        Voice { language: String::new(), speaker: 0, microphone: String::new(), rate: 1.1, interrupt: true, pause: 1.5 }
+        Voice { language: String::new(), speaker: 0, microphone: String::new(), rate: 1.1, interrupt: true, pause: 1.5, ears: String::new() }
     }
 }
 

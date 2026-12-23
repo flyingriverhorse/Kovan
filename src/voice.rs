@@ -31,6 +31,11 @@ pub enum Heard {
     /// The sound reaching the microphone, 0-1.
     Level(f32),
     Microphones(Vec<String>),
+    /// What writes speech down now: the name of the graphics card, or why it cannot (then the processor does).
+    Ears {
+        text: String,
+        bad: bool,
+    },
     /// The chosen microphone was silent and the voice came from the other: switched to it.
     Switched {
         to: String,
@@ -46,6 +51,9 @@ pub struct Talker {
     process: Arc<Mutex<Option<Proc>>>,
     closed: Arc<AtomicBool>,
 }
+
+/// The voice program ended by itself while it used the graphics card: until Kovan is started again it does without.
+static CARD_BROKE: AtomicBool = AtomicBool::new(false);
 
 /// The voice program and the folder of the models: beside `kovan.exe`.
 pub fn places() -> Result<(PathBuf, PathBuf), String> {
@@ -86,6 +94,9 @@ impl Talker {
     pub fn start(voice: &Voice, asleep: bool, hear: Arc<dyn Fn(Heard) + Send + Sync>) -> Result<Talker, String> {
         let mut first = config_of(voice);
         first["asleep"] = json!(asleep);
+        if let Some(model) = crate::voice_models::card_model(&voice.ears).filter(|_| !CARD_BROKE.load(Ordering::SeqCst)) {
+            first["card"] = json!(model.to_string_lossy());
+        }
         Talker::open(first, if asleep { ", waiting for \"Hey Kovan\"" } else { "" }, hear)
     }
 
@@ -98,6 +109,7 @@ impl Talker {
 
     fn open(first: Value, why: &str, hear: Arc<dyn Fn(Heard) + Send + Sync>) -> Result<Talker, String> {
         let (program, models) = places()?;
+        let on_card = first["card"].is_string();
         note(&format!("--- Kovan {} starts the voice{why}", env!("CARGO_PKG_VERSION")));
         let mut run = Command::new(&program);
         run.arg(&models).arg(first.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -131,6 +143,8 @@ impl Talker {
                     "state" if text.is_empty() => {}
                     "final" => note(&format!("sentence: {} letters", text.chars().count())),
                     "log" => note(&text),
+                    "ears" if told["bad"] == true => note(&format!("the graphics card cannot be used, the processor writes: {text}")),
+                    "ears" => note(&format!("written down by: {text}")),
                     kind => note(&format!("{}: {text}", if kind == "switched" { "switched to" } else { kind })),
                 }
                 let heard = match told["type"].as_str().unwrap_or("") {
@@ -142,6 +156,7 @@ impl Talker {
                     }
                     "level" => Heard::Level(told["value"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32),
                     "woke" => Heard::Woke,
+                    "ears" => Heard::Ears { text, bad: told["bad"].as_bool().unwrap_or(false) },
                     "hearing" => Heard::Busy(told["value"].as_bool().unwrap_or(false)),
                     "switched" => Heard::Switched { to: text, from: told["from"].as_str().unwrap_or("").into() },
                     "microphones" => Heard::Microphones(
@@ -155,6 +170,7 @@ impl Talker {
                 std::thread::sleep(Duration::from_millis(200));
                 let code = own.lock().unwrap().as_mut().and_then(|p| p.child.try_wait().ok().flatten()).and_then(|s| s.code());
                 note(&format!("the voice program closed, code {code:?}"));
+                CARD_BROKE.fetch_or(on_card, Ordering::SeqCst);
                 hear(Heard::State {
                     text: t(
                         "Ses programı kapandı; ayrıntısı voice-log.txt dosyasında",

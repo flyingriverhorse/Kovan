@@ -32,7 +32,7 @@ const HELP: &str = "Kovan, from the command line
 fn voice_models() -> i32 {
     kovan::lang::choose("en");
     let last = std::cell::Cell::new(-1);
-    let done = kovan::voice_models::fetch(&Stop::default(), &|now| {
+    let done = kovan::voice_models::fetch(&store::load().voice.ears, &Stop::default(), &|now| {
         let (percent, what) = match now {
             Stage::Loading(done, all) => ((done * 100 / all.max(1)) as i32, "downloaded"),
             Stage::Unpacking(part) => ((part * 100.0) as i32, "unpacked"),

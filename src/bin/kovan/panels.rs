@@ -8,6 +8,7 @@ use kovan::lang::{self, t};
 use kovan::recipes::{self, When};
 use kovan::session::clip;
 use kovan::triggers::{Trigger, OFTEN};
+use kovan::voice_models::has_nvidia;
 use kovan::{desktop, store, update};
 
 const KEYS: [&str; 5] = ["ctrl+shift+space", "alt+shift+space", "ctrl+shift+f10", "ctrl+shift+k", ""];
@@ -466,6 +467,7 @@ impl App {
         ];
         let mut tuned = false;
         let mut try_out = false;
+        let mut other_ears = false;
         let voice = &mut self.settings.voice;
         line(ui, t("Anladığı dil", "Understands"), |ui| {
             let shown = languages.iter().find(|(id, _)| *id == voice.language).map_or("?", |(_, n)| *n);
@@ -475,6 +477,30 @@ impl App {
                 }
             });
         });
+        line(ui, t("Yazıya döken", "Written down by"), |ui| {
+            let automatic = if has_nvidia() {
+                t("Otomatik (ekran kartı)", "Automatic (graphics card)")
+            } else {
+                t("Otomatik (işlemci)", "Automatic (processor)")
+            };
+            let kinds = [("", automatic), ("card", t("Ekran kartı", "Graphics card")), ("cpu", t("İşlemci", "Processor"))];
+            let shown = kinds.iter().find(|(id, _)| *id == voice.ears).map_or("?", |(_, n)| *n);
+            egui::ComboBox::from_id_salt("ears").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                for (id, name) in kinds {
+                    other_ears |= ui.selectable_value(&mut voice.ears, id.into(), name).changed();
+                }
+            });
+        });
+        let (ears, bad) = &self.ears_now;
+        if *bad {
+            let text = kovan::tr!(
+                "Ekran kartı kullanılamadı, işlemci yazıyor: {ears}",
+                "The graphics card could not be used, the processor writes: {ears}"
+            );
+            ui.add(egui::Label::new(small(&text).color(c().red)).wrap());
+        } else if !ears.is_empty() {
+            ui.add(egui::Label::new(small(&kovan::tr!("Şu an: {ears}", "Now: {ears}"))).wrap());
+        }
         line(ui, t("Mikrofon", "Microphone"), |ui| {
             let default = t("Windows'un varsayılanı", "Windows default");
             let shown = if voice.microphone.is_empty() { default } else { &voice.microphone };
@@ -524,7 +550,10 @@ impl App {
         if try_out {
             self.try_voice(&ui.ctx().clone());
         }
-        changed | tuned
+        if other_ears {
+            self.change_ears(&ui.ctx().clone());
+        }
+        changed | tuned | other_ears
     }
 
     fn agents(&mut self, ui: &mut Ui) -> bool {
