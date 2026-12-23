@@ -83,7 +83,15 @@ pub struct Voice {
 
 impl Default for Voice {
     fn default() -> Self {
-        Voice { language: String::new(), speaker: 0, microphone: String::new(), rate: 1.1, interrupt: true, pause: 1.5, ears: String::new() }
+        Voice {
+            language: String::new(),
+            speaker: 0,
+            microphone: String::new(),
+            rate: 1.1,
+            interrupt: true,
+            pause: 1.5,
+            ears: String::new(),
+        }
     }
 }
 
