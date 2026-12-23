@@ -173,6 +173,9 @@ answer is read while it is being written.
 - With "Hey Kovan" on, the microphone stays open but only those two words are looked for. The conversation
   ends after 20 quiet seconds. Windows may not put the computer to sleep by itself while it is on.
 - If the chosen microphone is silent and your voice comes from another one, Kovan switches to it and says so.
+- **Speaker** in Settings fixes where Kovan is heard; otherwise it follows the default output of Windows.
+- If you do not hear Kovan with a Bluetooth headset, choose another microphone than the one named "Hands-Free": that one puts the
+  headset in call mode. Kovan does not switch to it by itself.
 
 The first time, Kovan asks to download the voice models (about 690 MB, 1.2 GB on disk) and starts by itself when they are
 in. They come from the releases of sherpa-onnx and are checked before use; an interrupted download goes on from where it was.

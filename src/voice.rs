@@ -31,6 +31,7 @@ pub enum Heard {
     /// The sound reaching the microphone, 0-1.
     Level(f32),
     Microphones(Vec<String>),
+    Speakers(Vec<String>),
     /// What writes speech down now: the name of the graphics card, or why it cannot (then the processor does).
     Ears {
         text: String,
@@ -147,6 +148,7 @@ impl Talker {
                     "ears" => note(&format!("written down by: {text}")),
                     kind => note(&format!("{}: {text}", if kind == "switched" { "switched to" } else { kind })),
                 }
+                let names = || told["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
                 let heard = match told["type"].as_str().unwrap_or("") {
                     "partial" => Heard::Partly(text),
                     "final" => Heard::Said(text),
@@ -159,9 +161,8 @@ impl Talker {
                     "ears" => Heard::Ears { text, bad: told["bad"].as_bool().unwrap_or(false) },
                     "hearing" => Heard::Busy(told["value"].as_bool().unwrap_or(false)),
                     "switched" => Heard::Switched { to: text, from: told["from"].as_str().unwrap_or("").into() },
-                    "microphones" => Heard::Microphones(
-                        told["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect(),
-                    ),
+                    "microphones" => Heard::Microphones(names()),
+                    "speakers" => Heard::Speakers(names()),
                     _ => continue,
                 };
                 hear(heard);
@@ -225,7 +226,7 @@ impl Drop for Talker {
 }
 
 fn config_of(voice: &Voice) -> Value {
-    json!({"language": voice.language, "voice": voice.speaker, "rate": voice.rate, "interrupt": voice.interrupt, "pause": voice.pause, "microphone": voice.microphone, "english": crate::lang::english()})
+    json!({"language": voice.language, "voice": voice.speaker, "rate": voice.rate, "interrupt": voice.interrupt, "pause": voice.pause, "microphone": voice.microphone, "output": voice.output, "english": crate::lang::english()})
 }
 
 // --- the meaning of what was said ----------------------------------------------------------------

@@ -1,7 +1,7 @@
 //! Kovan's ear and voice. Everything happens on this computer: sound is sent nowhere and not recorded.
 //!
 //! Talks to Kovan in JSON, line by line. Input: `say`, `hush`, `sleep`, `mute`, `config`, `end`.
-//! Output: `state`, `level`, `partial`, `final`, `interrupted`, `quiet`, `hearing`, `woke`, `works`, `ears`, `switched`, `microphones`, `log`.
+//! Output: `state`, `level`, `partial`, `final`, `interrupted`, `quiet`, `hearing`, `woke`, `works`, `ears`, `switched`, `microphones`, `speakers`, `log`.
 
 mod brain;
 mod card;
@@ -67,6 +67,8 @@ pub struct Config {
     /// This much silence after speech ends the sentence; see `words::wait_after`.
     pub pause: Duration,
     pub microphone: String,
+    /// The speaker; the default one if empty or not there.
+    pub output: String,
 }
 
 impl Config {
@@ -79,6 +81,7 @@ impl Config {
             interrupt: value["interrupt"].as_bool().unwrap_or(true),
             pause: Duration::from_secs_f64(value["pause"].as_f64().unwrap_or(1.5).clamp(0.6, 3.0)),
             microphone: value["microphone"].as_str().unwrap_or("").into(),
+            output: value["output"].as_str().unwrap_or("").into(),
         }
     }
 }
@@ -89,7 +92,7 @@ fn main() {
     let first: Value = std::env::args().nth(2).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let config = Arc::new(Mutex::new(Config::read(&first)));
     let begun = if first["only_speaks"] == true {
-        sound::start_speaker().map(|play| brain::Brain::speaker(&models, config.clone(), play))
+        sound::start_speaker(config.clone()).map(|play| brain::Brain::speaker(&models, config.clone(), play))
     } else {
         sound::start(config.clone()).and_then(|(play, record)| {
             let card = first["card"].as_str().map(PathBuf::from);

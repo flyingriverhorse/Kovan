@@ -48,6 +48,25 @@ pub fn line(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// Chooses a microphone or a speaker; true if another one was chosen.
+fn device(ui: &mut Ui, name: &str, id: &str, chosen: &mut String, all: &[String]) -> bool {
+    let mut changed = false;
+    line(ui, name, |ui| {
+        let default = t("Windows'un varsayılanı", "Windows default");
+        let shown = if chosen.is_empty() { default } else { chosen.as_str() };
+        egui::ComboBox::from_id_salt(id).selected_text(clip(shown, 34)).width(260.0).show_ui(ui, |ui| {
+            changed |= ui.selectable_value(chosen, String::new(), default).changed();
+            for one in all {
+                changed |= ui.selectable_value(chosen, one.clone(), one).changed();
+            }
+            if all.is_empty() {
+                ui.label(small(t("Aygıtlar, konuşma açılınca listelenir.", "Devices are listed once voice is on.")));
+            }
+        });
+    });
+    changed
+}
+
 pub fn field<'a>(text: &'a mut String, hint: &str) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text).hint_text(soft(hint)).margin(Margin::symmetric(9, 6)).background_color(c().raised)
 }
@@ -501,19 +520,15 @@ impl App {
         } else if !ears.is_empty() {
             ui.add(egui::Label::new(small(&kovan::tr!("Şu an: {ears}", "Now: {ears}"))).wrap());
         }
-        line(ui, t("Mikrofon", "Microphone"), |ui| {
-            let default = t("Windows'un varsayılanı", "Windows default");
-            let shown = if voice.microphone.is_empty() { default } else { &voice.microphone };
-            egui::ComboBox::from_id_salt("microphone").selected_text(clip(shown, 34)).width(260.0).show_ui(ui, |ui| {
-                tuned |= ui.selectable_value(&mut voice.microphone, String::new(), default).changed();
-                for name in &self.microphones {
-                    tuned |= ui.selectable_value(&mut voice.microphone, name.clone(), name).changed();
-                }
-                if self.microphones.is_empty() {
-                    ui.label(small(t("Mikrofonlar, konuşma açılınca listelenir.", "Microphones are listed once voice is on.")));
-                }
-            });
-        });
+        tuned |= device(ui, t("Mikrofon", "Microphone"), "microphone", &mut voice.microphone, &self.microphones);
+        if voice.microphone.to_lowercase().contains("hands-free") {
+            let text = t(
+                "Bu, kulaklığın Bluetooth mikrofonu: açıkken Kovan'ın sesi gelmeyebilir. Duymuyorsan başka bir mikrofon seç.",
+                "This is the headset's Bluetooth microphone: while it is on you may not hear Kovan. If so, choose another one.",
+            );
+            ui.add(egui::Label::new(small(text).color(c().honey_ink)).wrap());
+        }
+        tuned |= device(ui, t("Hoparlör", "Speaker"), "output", &mut voice.output, &self.speakers);
         line(ui, t("Kovan'ın sesi", "Kovan's voice"), |ui| {
             egui::ComboBox::from_id_salt("speaker")
                 .selected_text(kovan::tr!("Ses {}", "Voice {}", voice.speaker + 1))

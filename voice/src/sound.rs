@@ -70,9 +70,10 @@ pub fn start(config: Arc<Mutex<Config>>) -> Result<(Play, Receiver<Heard>), Stri
     std::thread::spawn(move || {
         let mut first = Some(ready);
         loop {
-            let wanted = config.lock().unwrap().microphone.clone();
+            let chosen = |c: &Config| (c.microphone.clone(), c.output.clone());
+            let wanted = chosen(&config.lock().unwrap());
             let ears = Arc::new(Ears::default());
-            match open(&wanted, &send, &out, &ears) {
+            match open(&wanted.0, &wanted.1, &send, &out, &ears) {
                 Ok((_streams, name)) => {
                     match first.take() {
                         Some(first) => drop(first.send(Ok(()))),
@@ -87,8 +88,8 @@ pub fn start(config: Arc<Mutex<Config>>) -> Result<(Play, Receiver<Heard>), Stri
                             note(format!("audio device lost: {why}"));
                             break;
                         }
-                        if config.lock().unwrap().microphone != wanted {
-                            break; // another microphone was chosen
+                        if chosen(&config.lock().unwrap()) != wanted {
+                            break; // another microphone or speaker was chosen
                         }
                         let now = f32::from_bits(ears.loudest.swap(0, Ordering::SeqCst));
                         if now > ALIVE {
@@ -225,10 +226,12 @@ impl Scout {
 }
 
 /// Devices that carry the speaker's output or another program's sound are not microphones:
-/// music must not be taken for speech and switched to. (The user can still choose them in Settings.)
+/// music must not be taken for speech and switched to. "Hands-Free" is a headset's Bluetooth microphone: opening it
+/// puts the headset in call mode, and Kovan is not heard. (The user can still choose them in Settings.)
 fn is_real(name: &str) -> bool {
     let name = name.to_lowercase();
     ![
+        "hands-free",
         "stereo mix",
         "stereo karışımı",
         "monitor of",
@@ -316,6 +319,7 @@ fn listen(
 
 fn open(
     wanted: &str,
+    output: &str,
     send: &Sender<Heard>,
     play: &Play,
     ears: &Arc<Ears>,
@@ -340,7 +344,7 @@ fn open(
     )?;
     note(format!("microphone: {about}"));
 
-    let output = speaker(send, play, ears);
+    let output = speaker(output, send, play, ears);
     if output.is_none() {
         note("no speaker: listening only");
     }
@@ -348,8 +352,13 @@ fn open(
 }
 
 /// Opens the speaker; what goes to it is also sent to `send`.
-fn speaker(send: &Sender<Heard>, play: &Play, ears: &Arc<Ears>) -> Option<cpal::Stream> {
-    let device = cpal::default_host().default_output_device()?;
+/// `wanted`: its name; the default one if empty or not there.
+fn speaker(wanted: &str, send: &Sender<Heard>, play: &Play, ears: &Arc<Ears>) -> Option<cpal::Stream> {
+    let host = cpal::default_host();
+    let all: Vec<cpal::Device> = host.output_devices().map(|d| d.collect()).unwrap_or_default();
+    let names: Vec<String> = all.iter().map(name_of).collect();
+    tell(json!({"type": "speakers", "names": names, "text": names.join(" | ")}));
+    let device = all.into_iter().find(|d| !wanted.is_empty() && name_of(d) == wanted).or_else(|| host.default_output_device())?;
     let config = device.default_output_config().ok()?;
     let (rate, channels) = (config.sample_rate(), config.channels() as usize);
     note(format!("speaker: {}, {rate} Hz, {channels} channels", name_of(&device)));
@@ -393,7 +402,7 @@ fn speaker(send: &Sender<Heard>, play: &Play, ears: &Arc<Ears>) -> Option<cpal::
 }
 
 /// Only the speaker: the microphone is not opened at all.
-pub fn start_speaker() -> Result<Play, String> {
+pub fn start_speaker(config: Arc<Mutex<Config>>) -> Result<Play, String> {
     let (send, _) = channel();
     if let Some(file) = std::env::var_os("KOVAN_VOICE_IN") {
         let (send, from) = channel();
@@ -405,9 +414,10 @@ pub fn start_speaker() -> Result<Play, String> {
     let out = play.clone();
     std::thread::spawn(move || loop {
         let ears = Arc::new(Ears::default());
-        let stream = speaker(&send, &out, &ears);
+        let wanted = config.lock().unwrap().output.clone();
+        let stream = speaker(&wanted, &send, &out, &ears);
         let _ = ready.send(stream.is_some());
-        while stream.is_some() && ears.broken.lock().unwrap().is_none() {
+        while stream.is_some() && ears.broken.lock().unwrap().is_none() && config.lock().unwrap().output == wanted {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -542,6 +552,7 @@ mod tests {
         assert!(
             is_real("Microphone (Arctis Nova 7)") && is_real("Mikrofon (Realtek(R) Audio)") && is_real("Mikrofon (HD Pro Webcam C920)")
         );
+        assert!(!is_real("Headset (Arctis Nova 7 Hands-Free)") && !is_real("Mikrofonlu Kulaklık (WH-1000XM4 Hands-Free AG Audio)"));
         assert!(!is_real("SteelSeries Sonar - Stream (SteelSeries Sonar Virtual Audio Device)") && !is_real("Stereo Karışımı (Realtek)"));
     }
 

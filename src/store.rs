@@ -72,6 +72,8 @@ pub struct Voice {
     pub speaker: i32,
     /// The default microphone of Windows if empty.
     pub microphone: String,
+    /// Where Kovan is heard; the default output of Windows if empty.
+    pub output: String,
     pub rate: f32,
     /// Can Kovan be interrupted while speaking.
     pub interrupt: bool,
@@ -87,6 +89,7 @@ impl Default for Voice {
             language: String::new(),
             speaker: 0,
             microphone: String::new(),
+            output: String::new(),
             rate: 1.1,
             interrupt: true,
             pause: 1.5,

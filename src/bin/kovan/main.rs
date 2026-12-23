@@ -287,6 +287,7 @@ struct App {
     lists: BTreeMap<String, Arc<Mutex<Option<Offered>>>>,
     sample_state: Arc<Mutex<(String, bool)>>,
     microphones: Vec<String>,
+    speakers: Vec<String>,
     /// Said while working, to be done when the job ends.
     queued: Option<String>,
     recipes: Vec<Recipe>,
@@ -492,6 +493,7 @@ impl App {
             voice_state: Default::default(),
             greeted: false,
             microphones: vec![],
+            speakers: vec![],
             queued: None,
             recipes: recipes::load(),
             cooking: None,
@@ -1746,6 +1748,7 @@ impl App {
                 Heard::Interrupted => {}
                 Heard::Level(level) => self.level = level,
                 Heard::Microphones(all) => self.microphones = all,
+                Heard::Speakers(all) => self.speakers = all,
                 Heard::Switched { to, from } => {
                     self.tell(kovan::tr!("“{from}” mikrofonundan ses gelmiyordu, sesin “{to}” mikrofonundan geliyor: ona geçtim. Ayarlar'dan değiştirebilirsin.", "Nothing came from the microphone “{from}”, but your voice comes from “{to}”: I switched to it. You can change it in Settings."), false);
                     self.settings.voice.microphone = to;
