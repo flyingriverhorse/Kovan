@@ -553,6 +553,46 @@ impl Resample {
     }
 }
 
+/// Without the quiet around it: the voice model leaves almost half a second before and after each sentence.
+pub fn trimmed(sound: &[f32], rate: u32) -> &[f32] {
+    let margin = rate as usize / 20;
+    let loud = |x: &f32| x.abs() > 0.01;
+    match (sound.iter().position(loud), sound.iter().rposition(loud)) {
+        (Some(first), Some(last)) => &sound[first.saturating_sub(margin)..(last + margin).min(sound.len())],
+        _ => &[],
+    }
+}
+
+/// Speech made `by` times faster with its pitch unchanged: pieces of 15 ms are taken from further and further on, each
+/// from where it best continues the one before, and blended into it.
+pub fn faster(sound: &[f32], rate: u32, by: f32) -> Vec<f32> {
+    let (piece, look) = (rate as usize * 15 / 1000, rate as usize * 8 / 1000);
+    if (by - 1.0).abs() < 0.01 || sound.len() < 2 * piece + look {
+        return sound.to_vec();
+    }
+    let mut out = sound[..piece].to_vec();
+    let mut at = 0;
+    for step in 1.. {
+        let want = (step as f32 * piece as f32 * by) as usize;
+        if want + look + 2 * piece > sound.len() {
+            break;
+        }
+        let old = &sound[at + piece..at + 2 * piece];
+        // (Every third sample is enough to compare.)
+        let fit = |from: usize| {
+            let new = sound[from..from + piece].iter().step_by(3);
+            let (same, power) = old.iter().step_by(3).zip(new).fold((0f32, 1e-6f32), |(s, p), (a, b)| (s + a * b, p + b * b));
+            same / power.sqrt()
+        };
+        let places = (want.saturating_sub(look)..want + look).step_by(2).map(|from| (from, fit(from)));
+        at = places.max_by(|a, b| a.1.total_cmp(&b.1)).map_or(want, |(from, _)| from);
+        let new = &sound[at..at + piece];
+        out.extend(old.iter().zip(new).enumerate().map(|(n, (a, b))| a + (b - a) * n as f32 / piece as f32));
+    }
+    out.extend(&sound[at + piece..]);
+    out
+}
+
 /// Sound for the speech detector: with a muffled microphone (that of many webcams) it takes the middle of a sentence
 /// for silence, unless the high sounds are raised. Only muffled sound is changed: in raised hiss and key clicks it
 /// would hear speech. `last` is the sample before this part.
@@ -571,6 +611,28 @@ pub fn brighten(part: &[f32], last: &mut f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_gets_faster_and_not_higher() {
+        let tone: Vec<f32> = (0..44_100).map(|n| 0.3 * (n as f32 * 200.0 * std::f32::consts::TAU / 44_100.0).sin()).collect();
+        for by in [0.8, 1.4, 1.8] {
+            let out = faster(&tone, 44_100, by);
+            let seconds = out.len() as f32 / 44_100.0;
+            assert!((seconds - 1.0 / by).abs() < 0.07, "{by}: {seconds}");
+            let waves = out.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+            assert!((waves / seconds - 200.0).abs() < 6.0, "{by}: {}", waves / seconds);
+            assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.03), "{by}: a click");
+        }
+        assert_eq!(faster(&tone, 44_100, 1.0), tone);
+        assert_eq!(faster(&tone[..100], 44_100, 1.5), tone[..100]);
+    }
+
+    #[test]
+    fn the_quiet_around_a_sentence_goes() {
+        let sound = [vec![0.001; 20_000], vec![0.2; 10_000], vec![0.001; 20_000]].concat();
+        assert_eq!(trimmed(&sound, 44_100).len(), 10_000 + 2 * 2205 - 1);
+        assert!(trimmed(&[0.0; 500], 44_100).is_empty() && trimmed(&[], 44_100).is_empty());
+    }
 
     #[test]
     fn only_muffled_sound_is_brightened() {

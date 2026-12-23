@@ -1,7 +1,7 @@
 //! Listening (remove the echo, cut out the speech, write it down) and speaking.
 
 use crate::card::Card;
-use crate::sound::{brighten, Heard, Play, Resample};
+use crate::sound::{brighten, faster, trimmed, Heard, Play, Resample};
 use crate::t;
 use crate::words::{cuts_in, is_call, is_echo, language_of, made_up, wait_after, without_call, without_repeat};
 use crate::{broken, note, state, tell, Config};
@@ -338,7 +338,7 @@ fn speak(voice: OfflineTts, sentences: Receiver<(u64, String)>, mouth: Arc<Mouth
             let config = config.lock().unwrap().clone();
             let how = GenerationConfig {
                 sid: config.voice,
-                speed: config.rate,
+                speed: 1.0, // (asked to speak faster, the model swallows the ends of sentences: see `faster`)
                 num_steps: 5,
                 extra: Some(HashMap::from([("lang".to_string(), Value::from(language_of(&text, &config.language)))])),
                 ..Default::default()
@@ -348,8 +348,8 @@ fn speak(voice: OfflineTts, sentences: Receiver<(u64, String)>, mouth: Arc<Mouth
             let made = voice.generate_with_config(&text, &how, Some(move |_: &[f32], _: f32| still.round.load(Ordering::SeqCst) == now));
             if let Some(sound) = made.filter(|_| round == mouth.round.load(Ordering::SeqCst)) {
                 let mut convert = Resample::new(rate, play.rate());
-                let mut samples = convert.feed(sound.samples());
-                samples.extend(convert.feed(&vec![0.0; rate as usize / 12]));
+                let mut samples = convert.feed(&faster(trimmed(sound.samples(), rate), rate, config.rate));
+                samples.extend(convert.feed(&vec![0.0; rate as usize / 6])); // the pause between two sentences
                 {
                     let mut spoken = mouth.spoken.lock().unwrap();
                     if play.left() == 0 {
