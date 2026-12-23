@@ -256,7 +256,45 @@ fn is_real(name: &str) -> bool {
 }
 
 fn name_of(device: &cpal::Device) -> String {
-    device.description().map(|d| d.name().to_string()).unwrap_or_default()
+    let name = device.description().map(|d| d.name().to_string()).unwrap_or_default();
+    let calls = device.id().is_ok_and(|id| for_calls(id.id()));
+    with_kind(name, calls)
+}
+
+/// Windows does not always say "Hands-Free" in the name of a headset's Bluetooth microphone.
+fn with_kind(name: String, calls: bool) -> String {
+    if calls && !name.to_lowercase().contains("hands-free") {
+        name + " Hands-Free"
+    } else {
+        name
+    }
+}
+
+/// Is this the microphone of a Bluetooth headset, which works only in call mode? `id`: `{0.0.1.00000000}.{…}`.
+#[cfg(windows)]
+fn for_calls(id: &str) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(root: isize, key: *const u16, value: *const u16, kinds: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+    }
+    const LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const TEXT: u32 = 2;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let device = id.rsplit('.').next().unwrap_or("");
+    let key = wide(&format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{device}\Properties"));
+    let connection = wide("{a45c254e-df1c-4efd-8020-67d146a850e0},24");
+    let mut found = [0u16; 64];
+    let mut size = std::mem::size_of_val(&found) as u32;
+    // SAFETY: the names end with zero, and `size` is that of the buffer in bytes.
+    let code = unsafe {
+        RegGetValueW(LOCAL_MACHINE, key.as_ptr(), connection.as_ptr(), TEXT, std::ptr::null_mut(), found.as_mut_ptr(), &mut size)
+    };
+    code == 0 && String::from_utf16_lossy(&found).starts_with("BTHHFENUM")
+}
+
+#[cfg(not(windows))]
+fn for_calls(_: &str) -> bool {
+    false
 }
 
 fn listen(
@@ -552,6 +590,9 @@ mod tests {
         assert!(
             is_real("Microphone (Arctis Nova 7)") && is_real("Mikrofon (Realtek(R) Audio)") && is_real("Mikrofon (HD Pro Webcam C920)")
         );
+        assert!(!is_real(&with_kind("Headset (Arctis Nova 7)".into(), true)));
+        assert!(is_real(&with_kind("Headset (Arctis Nova 7)".into(), false)));
+        assert_eq!(with_kind("Headset (Arctis Nova 7 Hands-Free)".into(), true), "Headset (Arctis Nova 7 Hands-Free)");
         assert!(!is_real("Headset (Arctis Nova 7 Hands-Free)") && !is_real("Mikrofonlu Kulaklık (WH-1000XM4 Hands-Free AG Audio)"));
         assert!(!is_real("SteelSeries Sonar - Stream (SteelSeries Sonar Virtual Audio Device)") && !is_real("Stereo Karışımı (Realtek)"));
     }
