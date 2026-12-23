@@ -1,7 +1,7 @@
 //! Listening (remove the echo, cut out the speech, write it down) and speaking.
 
 use crate::card::Card;
-use crate::sound::{Heard, Play, Resample};
+use crate::sound::{brighten, Heard, Play, Resample};
 use crate::t;
 use crate::words::{cuts_in, is_call, is_echo, language_of, made_up, wait_after, without_call, without_repeat};
 use crate::{broken, note, state, tell, Config};
@@ -431,6 +431,8 @@ fn at_rate(kept: &mut (u32, Resample), rate: u32) -> &mut Resample {
 
 struct Ear {
     vad: VoiceActivityDetector,
+    /// The last sample given to it.
+    last: f32,
     spotter: Option<(KeywordSpotter, OnlineStream)>,
     asleep: Arc<AtomicBool>,
     /// The last three seconds while asleep, and the number of samples given to the spotter.
@@ -496,6 +498,7 @@ impl Ear {
         });
         Ear {
             vad,
+            last: 0.0,
             spotter,
             asleep,
             recent: vec![],
@@ -691,7 +694,7 @@ impl Ear {
             }
             return;
         }
-        self.vad.accept_waveform(part);
+        self.vad.accept_waveform(&brighten(part, &mut self.last)); // (what is written down stays as it is)
         while !self.vad.is_empty() {
             self.vad.pop(); // (we keep the pieces ourselves)
         }

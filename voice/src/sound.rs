@@ -504,9 +504,39 @@ impl Resample {
     }
 }
 
+/// Sound for the speech detector: with a muffled microphone (that of many webcams) it takes the middle of a sentence
+/// for silence, unless the high sounds are raised. Only muffled sound is changed: in raised hiss and key clicks it
+/// would hear speech. `last` is the sample before this part.
+pub fn brighten(part: &[f32], last: &mut f32) -> Vec<f32> {
+    let before: Vec<f32> = std::iter::once(*last).chain(part.iter().copied()).take(part.len()).collect();
+    *last = part.last().copied().unwrap_or(*last);
+    let all: f32 = part.iter().map(|x| x * x).sum();
+    let change: f32 = part.iter().zip(&before).map(|(x, b)| (x - b) * (x - b)).sum();
+    if change < 0.06 * all {
+        part.iter().zip(&before).map(|(x, b)| 3.0 * (x - 0.9 * b)).collect()
+    } else {
+        part.to_vec()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_muffled_sound_is_brightened() {
+        let tone = |high: f32| (0..1024).map(|n| 0.1 * (n as f32 * high * std::f32::consts::TAU / 16000.0).sin()).collect::<Vec<_>>();
+        let (low, high) = (tone(300.0), tone(3000.0));
+        let mut last = 0.0;
+        assert_eq!(brighten(&high, &mut last), high);
+        assert_eq!(last, high[1023]);
+        // In two parts it is the same as in one: no click between them.
+        let (mut one, mut two) = (0.0, 0.0);
+        let whole = brighten(&low, &mut one);
+        assert_ne!(whole, low);
+        assert_eq!(whole, [brighten(&low[..512], &mut two), brighten(&low[512..], &mut two)].concat());
+        assert!(brighten(&[], &mut two).is_empty());
+    }
     #[test]
     fn only_real_microphones_are_switched_to() {
         assert!(
