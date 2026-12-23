@@ -1,0 +1,233 @@
+# Checks a pull request: the version, format, lints and complexity, the tests, the whole Windows package, and that package on a real Windows.
+# The package can be downloaded from the run and tried. release.yml uses the same checks.
+name: Check
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: '1.97'
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # with the tags
+          persist-credentials: false
+      - name: Test the script
+        run: python3 scripts/test_version.py
+      - name: The version, and whether main will release it
+        run: |
+          said=$(python3 scripts/version.py)
+          version=$(sed -n 's/^version=//p' <<< "$said")
+          if [[ $said == *new=true* ]]; then
+            echo "::notice title=Kovan $version::New: it is released once this is on main."
+          else
+            echo "::notice title=Kovan $version::Released already: this makes no new release."
+          fi
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: lint-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 libasound2-dev libssl-dev pkg-config
+      - name: Format
+        run: |
+          cargo fmt --check
+          cd voice && cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy, the parts only Windows compiles
+        run: cargo clippy --locked --lib --bins --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Clippy, the voice
+        working-directory: voice
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/voice
+      - name: Complexity
+        # No function may branch more than 30 ways, but for the eight that already do (mostly one long
+        # list of cases). When one of them gets simpler, lower the number after -i.
+        run: pipx run --spec lizard==1.26.2 lizard --languages rust --CCN 30 --warnings_only -i 8 src voice/src
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends libasound2-dev libssl-dev pkg-config
+      - name: Kovan
+        run: cargo test --locked
+        env:
+          RUSTFLAGS: -D warnings
+      - name: The voice
+        working-directory: voice
+        run: cargo test --release --locked
+        env:
+          RUSTFLAGS: -D warnings
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/voice
+
+  card:
+    name: Graphics card library
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VULKAN: 1.4.357.0
+      VULKAN_SHA256: 81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        id: kept
+        with:
+          path: kovan-card.dll
+          key: card-${{ env.VULKAN }}-${{ hashFiles('voice/card/*') }}
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdk = "$env:RUNNER_TEMP\sdk.exe"
+          curl.exe -fsSL --retry 5 -o $sdk "https://sdk.lunarg.com/sdk/download/$env:VULKAN/windows/vulkansdk-windows-X64-$env:VULKAN.exe"
+          if ((Get-FileHash $sdk).Hash -ne $env:VULKAN_SHA256) { throw 'this is not the expected Vulkan SDK' }
+          & $sdk --accept-licenses --default-answer --confirm-command install | Out-Default
+          $env:VULKAN_SDK = "C:\VulkanSDK\$env:VULKAN"
+          cmake -S voice/card -B built -A x64
+          cmake --build built --config Release --target kovan-card -j 4
+          Copy-Item (Get-ChildItem built -Recurse -Filter kovan-card.dll | Select-Object -First 1) kovan-card.dll
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kovan-card
+          path: kovan-card.dll
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Windows package
+    needs: card
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: package-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock', 'scripts/package.sh') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 zip
+      - uses: actions/download-artifact@v8
+        with:
+          name: kovan-card
+          path: card
+      - name: Build
+        run: bash scripts/package.sh
+        env:
+          KOVAN_CARD: card/kovan-card.dll
+          KOVAN_REPOSITORY: ${{ github.repository }}  # where this build looks for newer versions
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kovan
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: On Windows
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: kovan
+      - name: Unpack
+        shell: pwsh
+        run: Expand-Archive Kovan-*.zip -DestinationPath .
+      - name: The programs start
+        shell: pwsh
+        working-directory: Kovan
+        run: |
+          ./kovan-cli.exe
+          if ($LASTEXITCODE -ne 0) { throw "kovan-cli.exe ended with $LASTEXITCODE" }
+          # Without its models the voice program can only say that they are missing; that it runs at all
+          # shows that its libraries are found.
+          $said = '{"type":"end"}' | ./kovan-voice.exe voice-models '{}'
+          "$said"
+          if ("$said" -notmatch '"type":') { throw "kovan-voice.exe did not start" }
+      - name: The window does not crash
+        shell: pwsh
+        working-directory: Kovan
+        # These machines have no graphics card, so the window itself may not open; that is said and is not
+        # an error. An error in Kovan's own code is.
+        run: |
+          $window = Start-Process ./kovan.exe -PassThru
+          Start-Sleep 25
+          $open = -not $window.HasExited
+          Get-Process kovan -ErrorAction SilentlyContinue | Stop-Process -Force
+          $log = if (Test-Path crash-log.txt) { Get-Content crash-log.txt -Raw } else { '' }
+          "open after 25 seconds: $open"
+          $log
+          if ($log -match 'error in ') { throw 'Kovan crashed; see the lines above' }
+          if (-not $open -and -not $log) { throw 'Kovan closed without saying why' }
+      - name: Self-test, for reading
+        shell: pwsh
+        working-directory: Kovan
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          ./kovan-cli.exe test
+          "### Self-test on this Windows`n`nThere is no microphone, CLI or signed-in user here, so some lines fail.`n`n``````text" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content test-report.txt >> $env:GITHUB_STEP_SUMMARY
+          "``````" >> $env:GITHUB_STEP_SUMMARY
+          exit 0

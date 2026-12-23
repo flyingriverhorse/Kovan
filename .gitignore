@@ -1,6 +1,10 @@
 # Kovan itself, unpacked and used here
 /app/
 
+# Notes for agents on this computer
+/AGENTS.md
+/CLAUDE.md
+
 # Built
 target/
 dist/

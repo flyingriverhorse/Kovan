@@ -1,0 +1,65 @@
+# Releases a new version by itself: when the version in Cargo.toml has no release yet, a push to main builds
+# and checks the package and publishes it, with what changed since the last release. Any other push ends
+# after the first job. A new version is written with: python3 scripts/version.py X.Y.Z
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Is the version new?
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # with the tags
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/version.py >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    name: Publish
+    needs: [version, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write  # create the release and its tag
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: kovan
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          bash scripts/notes.sh "$VERSION" "$GH_REPO" > notes.md
+          gh release create "v$VERSION" "dist/Kovan-$VERSION.zip" --title "Kovan $VERSION" --target "$GITHUB_SHA" --notes-file notes.md --latest

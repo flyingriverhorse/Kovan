@@ -1,0 +1,41 @@
+# The website https://kovan.skyulf.com: the folder pages/, pushed to the gh-pages branch.
+# On each push to main that changes it, once the repository variable PAGES_ENABLED is 'true', or by hand.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pages/**'
+      - '.github/workflows/website.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time; one in progress is not cut off.
+concurrency:
+  group: website
+  cancel-in-progress: false
+
+jobs:
+  website:
+    name: Website
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PAGES_ENABLED == 'true')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Leave out the note for developers
+        run: rm pages/README.md
+      # gh-pages holds one commit, the site as it is now; the history is main's.
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./pages
+          publish_branch: gh-pages
+          force_orphan: true
