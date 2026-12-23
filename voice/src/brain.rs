@@ -101,7 +101,9 @@ enum Ears {
 impl Ears {
     /// On the card if its model is given and it can be; Kovan is told which it became.
     fn open(folder: &Path, card: Option<&Path>) -> Option<Ears> {
-        match card.map(Card::open) {
+        // It hears a second of silence at once: the very first time a card needs some seconds to prepare.
+        let ready = |model| Card::open(model).and_then(|card| card.hear(&vec![0.0; RATE], "tr").map(|_| card));
+        match card.map(ready) {
             Some(Ok(card)) => {
                 tell(json!({"type": "ears", "text": card.name}));
                 return Some(Ears::Card(card));
