@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -249,15 +249,25 @@ fn shelf() -> PathBuf {
 }
 
 fn write(batch: &Batch) -> Result<(), String> {
-    std::fs::create_dir_all(shelf()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string(batch).map_err(|e| e.to_string())?;
     std::fs::write(shelf().join(format!("{}.json", batch.id)), text).map_err(|e| e.to_string())
 }
 
+/// The time, as a name no other batch has: its file is made here, so two that start together do not share one.
+fn new_id() -> std::io::Result<String> {
+    std::fs::create_dir_all(shelf())?;
+    loop {
+        let id = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+        match std::fs::File::create_new(shelf().join(format!("{id}.json"))) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::thread::sleep(std::time::Duration::from_millis(1)),
+            made => return made.map(|_| id),
+        }
+    }
+}
+
 /// Does the steps. What could not be done is told with its reason; the rest goes on.
 pub fn perform(title: &str, ops: Vec<Op>, stop: &Stop) -> Result<(Batch, Vec<(Op, String)>), String> {
-    let nth = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
-    let id = format!("{}-{nth:03}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let id = new_id().map_err(|e| format!("the way back could not be kept, so nothing was done: {e}"))?;
     let mut batch = Batch { id, title: title.into(), ops, made: vec![] };
     // Written before the first step: if the computer goes off in between it can still be undone.
     write(&batch).map_err(|e| format!("the way back could not be kept, so nothing was done: {e}"))?;
@@ -402,6 +412,18 @@ mod tests {
         assert_eq!(undo(Some(&batch.id)).unwrap().back, 1);
         assert!(!home.join("new").exists());
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn batches_that_start_together_have_their_own_way_back() {
+        let ids: HashSet<String> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(|| new_id().unwrap())).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        for id in &ids {
+            std::fs::remove_file(shelf().join(format!("{id}.json"))).unwrap();
+        }
+        assert_eq!(ids.len(), 8);
     }
 
     #[test]
