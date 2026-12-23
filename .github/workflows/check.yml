@@ -1,0 +1,179 @@
+# Checks a pull request: format, lints and complexity, the tests, the whole Windows package, and that package on a real Windows.
+# The package can be downloaded from the run and tried. release.yml uses the same checks.
+name: Check
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build; empty for the one in Cargo.toml
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: '1.97'
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: lint-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 libasound2-dev libssl-dev pkg-config
+      - name: Format
+        run: |
+          cargo fmt --check
+          cd voice && cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy, the parts only Windows compiles
+        run: cargo clippy --locked --lib --bins --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Clippy, the voice
+        working-directory: voice
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/voice
+      - name: Complexity
+        # No function may branch more than 30 ways, but for the eight that already do (mostly one long
+        # list of cases). When one of them gets simpler, lower the number after -i.
+        run: pipx run --spec lizard==1.26.2 lizard --languages rust --CCN 30 --warnings_only -i 8 src voice/src
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends libasound2-dev libssl-dev pkg-config
+      - name: Kovan
+        run: cargo test --locked
+        env:
+          RUSTFLAGS: -D warnings
+      - name: The voice
+        working-directory: voice
+        run: cargo test --release --locked
+        env:
+          RUSTFLAGS: -D warnings
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/voice
+
+  package:
+    name: Windows package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: package-${{ env.RUST }}-${{ hashFiles('**/Cargo.lock', 'scripts/package.sh') }}
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends gcc-mingw-w64-x86-64 zip
+      - name: Write the version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/version.py "$VERSION"
+      - name: Build
+        run: bash scripts/package.sh
+        env:
+          KOVAN_REPOSITORY: ${{ github.repository }}  # where this build looks for newer versions
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kovan
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: On Windows
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: kovan
+      - name: Unpack
+        shell: pwsh
+        run: Expand-Archive Kovan-*.zip -DestinationPath .
+      - name: The programs start
+        shell: pwsh
+        working-directory: Kovan
+        run: |
+          ./kovan-cli.exe
+          if ($LASTEXITCODE -ne 0) { throw "kovan-cli.exe ended with $LASTEXITCODE" }
+          # Without its models the voice program can only say that they are missing; that it runs at all
+          # shows that its libraries are found.
+          $said = '{"type":"end"}' | ./kovan-voice.exe voice-models '{}'
+          "$said"
+          if ("$said" -notmatch '"type":') { throw "kovan-voice.exe did not start" }
+      - name: The window does not crash
+        shell: pwsh
+        working-directory: Kovan
+        # These machines have no graphics card, so the window itself may not open; that is said and is not
+        # an error. An error in Kovan's own code is.
+        run: |
+          $window = Start-Process ./kovan.exe -PassThru
+          Start-Sleep 25
+          $open = -not $window.HasExited
+          Get-Process kovan -ErrorAction SilentlyContinue | Stop-Process -Force
+          $log = if (Test-Path crash-log.txt) { Get-Content crash-log.txt -Raw } else { '' }
+          "open after 25 seconds: $open"
+          $log
+          if ($log -match 'error in ') { throw 'Kovan crashed; see the lines above' }
+          if (-not $open -and -not $log) { throw 'Kovan closed without saying why' }
+      - name: Self-test, for reading
+        shell: pwsh
+        working-directory: Kovan
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          ./kovan-cli.exe test
+          "### Self-test on this Windows`n`nThere is no microphone, CLI or signed-in user here, so some lines fail.`n`n``````text" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content test-report.txt >> $env:GITHUB_STEP_SUMMARY
+          "``````" >> $env:GITHUB_STEP_SUMMARY
+          exit 0

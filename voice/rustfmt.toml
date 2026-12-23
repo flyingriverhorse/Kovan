@@ -1,0 +1,3 @@
+# Long lines are for the texts, which are written in both languages side by side.
+max_width = 140
+use_small_heuristics = "Max"

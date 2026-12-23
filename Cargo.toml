@@ -1,0 +1,88 @@
+[package]
+name = "kovan"
+version = "0.1.0"
+edition = "2021"
+description = "Lets language models use a Windows computer: Claude Code, Codex, Copilot CLI, agy and OpenAI-compatible models."
+license = "AGPL-3.0-or-later"
+authors = ["Murat H. Unsal"]
+build = "build.rs"
+default-run = "kovan"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "kovan"
+path = "src/bin/kovan/main.rs"
+
+[[bin]]
+name = "kovan-cli"
+path = "src/bin/kovan-cli.rs"
+
+[features]
+# Only for tests under Wine: registering the hotkey crashes wineserver 9.0.
+wine = []
+
+[build-dependencies]
+winresource = "0.1"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+getrandom = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+arboard = { version = "3", default-features = false }
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
+pdf-extract = "0.12"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Data_Pdf",
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Credentials",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_Storage_FileSystem",
+  "Win32_Storage_Xps",
+  "Win32_System_Power",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_System_Ole",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+panic = "unwind"
